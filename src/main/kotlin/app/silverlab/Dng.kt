@@ -40,9 +40,10 @@ object Dng {
         val extra = root[34665]?.let { folder(it.value().toInt()) } ?: emptyMap(); fun find(id: Int) = extra[id] ?: root[id] ?: raw[id]
         fun number(id: Int) = find(id)?.value()?.takeIf { it > 0 && it.isFinite() }
         val seconds = number(33434); val aperture = number(33437); val iso = number(34855)
-        val neutral = root[50728]!!.floats(3).toList()
-        val f = RawFrame(data, w, h, cfa, raw[50714]?.floats(4) ?: FloatArray(4), raw[50717]?.value()?.toFloat() ?: 65535f, RawFrame.gains(neutral),
-            RawFrame.colour(neutral, root[50778]?.value()?.toInt() ?: 21, root[50964]?.floats(9), root[50965]?.floats(9), root[50721]?.floats(9), root[50722]?.floats(9)),
+        // Each camera's own small differences from its model's matrix.
+        fun colour(id: Int, own: Int) = root[id]?.floats(9)?.let { m -> val by = root[own]?.floats(9) ?: return@let m; val gain = root[50727]?.floats(3); RawFrame.times(by, m).also { for (i in it.indices) it[i] *= gain?.get(i / 3) ?: 1f } }
+        val eye = Eye(root[50778]?.value()?.toInt() ?: 21, root[50964]?.floats(9), root[50965]?.floats(9), colour(50721, 50723)!!, colour(50722, 50724))
+        val f = RawFrame.balanced(data, w, h, cfa, raw[50714]?.floats(4) ?: FloatArray(4), raw[50717]?.value()?.toFloat() ?: 65535f, eye,
             if (seconds != null && aperture != null && iso != null) brightness(aperture, seconds, iso) else 8f,
             when (root[274]?.value()?.toInt()) { 3 -> 180; 6 -> 90; 8 -> 270; else -> 0 })
         f.exif = buildMap {

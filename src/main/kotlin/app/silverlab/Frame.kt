@@ -14,7 +14,9 @@ fun brightness(aperture: Double, seconds: Double, iso: Double) = log2(aperture *
 /** A scene to develop, as linear Rec.2020 light where 1 is the brightest the camera could record. */
 abstract class Frame(val width: Int, val height: Int, val ev: Float, val rotation: Int) {
     /** Picks the grain. Fixed per photo, so changing film or exposure doesn't reshuffle it. */
-    val seed = System.nanoTime().toInt()
+    open val seed = System.nanoTime().toInt()
+    /** Whether this is what the sensor saw, not a finished picture. */
+    open val raw = false
     /** Camera details to keep with the photo, by Exif name. */
     var exif: Map<String, String> = emptyMap()
     /** Exposure for frames that shouldn't be metered. */
@@ -35,6 +37,29 @@ abstract class Frame(val width: Int, val height: Int, val ev: Float, val rotatio
         }
         return out
     }
+}
+
+/** [f] shrunk to [Film.width] and blurred by [Film.soft], as light reaches small film or a small sensor. */
+class SoftFrame(f: Frame, film: Film, scale: Float = min(1f, film.width.toFloat() / max(f.width, f.height))) :
+    Frame((f.width * scale).roundToInt(), (f.height * scale).roundToInt(), f.ev, f.rotation) {
+    override val seed = f.seed; override val raw = f.raw
+    private val planes = run {
+        val big = max(f.width, f.height) >= 2000            // big frames have detail to spare, so their quarter-size copy will do
+        val src = if (big) f.small else f.rows(0, f.height); val sw = if (big) f.width / Q else f.width; val sh = if (big) f.height / Q else f.height
+        Array(3) { c ->
+            val out = FloatArray(width * height)
+            strips(height, 32) { y0, y1 -> for (y in y0 until y1) {
+                val v = ((y + .5f) * sh / height - .5f).coerceIn(0f, sh - 1f); val a = v.toInt(); val b = min(a + 1, sh - 1); val fy = v - a
+                for (x in 0 until width) {
+                    val u = ((x + .5f) * sw / width - .5f).coerceIn(0f, sw - 1f); val l = u.toInt(); val r = min(l + 1, sw - 1); val fx = u - l
+                    fun at(row: Int) = src[(row * sw + l) * 3 + c] * (1 - fx) + src[(row * sw + r) * 3 + c] * fx
+                    out[y * width + x] = at(a) * (1 - fy) + at(b) * fy
+                }
+            } }
+            Engine.blur(out, width, height, max(.3f, film.soft / 2.56f * max(width, height) / 720))      // an edge spreads over 2.56 sigma
+        }
+    }
+    override fun rows(y0: Int, y1: Int) = FloatArray((y1 - y0) * width * 3) { planes[it % 3][y0 * width + it / 3] }
 }
 
 /** An ordinary finished picture. The phone already added contrast, so some is taken back out first. */
@@ -60,6 +85,7 @@ class RawFrame(
     val data: ShortArray, width: Int, height: Int, val cfa: Int,
     val black: FloatArray, val white: Float, val gains: FloatArray, val matrix: FloatArray, ev: Float, rotation: Int,
 ) : Frame(width, height, ev, rotation) {
+    override val raw = true
     private val mosaic = MOSAIC[cfa]
 
     /**
@@ -161,7 +187,7 @@ class RawFrame(
 
         private val D65_TO_D50 = floatArrayOf(1.0479f, .0229f, -.0502f, .0296f, .9905f, -.0171f, -.0092f, .0151f, .7517f)
 
-        private fun times(a: FloatArray, b: FloatArray) = FloatArray(9) { a[it / 3 * 3] * b[it % 3] + a[it / 3 * 3 + 1] * b[it % 3 + 3] + a[it / 3 * 3 + 2] * b[it % 3 + 6] }
+        internal fun times(a: FloatArray, b: FloatArray) = FloatArray(9) { a[it / 3 * 3] * b[it % 3] + a[it / 3 * 3 + 1] * b[it % 3 + 3] + a[it / 3 * 3 + 2] * b[it % 3 + 6] }
         private fun inverse(m: FloatArray): FloatArray {
             fun minor(r: Int, c: Int) = m[(r + 1) % 3 * 3 + (c + 1) % 3] * m[(r + 2) % 3 * 3 + (c + 2) % 3] - m[(r + 1) % 3 * 3 + (c + 2) % 3] * m[(r + 2) % 3 * 3 + (c + 1) % 3]
             val det = (0..2).sumOf { (m[it] * minor(0, it)).toDouble() }.toFloat()
@@ -188,6 +214,22 @@ class RawFrame(
                 val day0 = fwd; fwd = FloatArray(9) { day0[it] * t + warmForward[it] * (1 - t) }
             }
             return times(XYZ_D50_TO_REC2020, fwd)
+        }
+
+        /** A frame with our own white balance, judged from the picture itself. */
+        fun balanced(data: ShortArray, width: Int, height: Int, cfa: Int, black: FloatArray, white: Float, eye: Eye, ev: Float, rotation: Int): RawFrame {
+            val n = White.estimate(grid(data, width, height, cfa, black, white), ev, eye)
+            return RawFrame(data, width, height, cfa, black, white, gains(n.toList()), eye.matrix(n), ev, rotation)
+        }
+        /** A 48 x 36 picture in the camera's own RGB, for judging its light. */
+        internal fun grid(data: ShortArray, width: Int, height: Int, cfa: Int, black: FloatArray, white: Float): FloatArray {
+            val out = FloatArray(48 * 36 * 3); val bw = width / 96; val bh = height / 72; val mosaic = MOSAIC[cfa]; val skip = max(1, bw / 10)
+            for (i in 0 until 48 * 36) { var n = 0
+                for (y in 0 until bh step skip) for (x in 0 until bw step skip) { n++; val at = ((i / 48 * bh + y) * width + i % 48 * bw + x) * 2
+                    for (s in 0..3) out[i * 3 + mosaic[s]] += ((data[at + s / 2 * width + s % 2].toInt() and 0xffff) - black[s]) / (white - black[s]) / (if (mosaic[s] == 1) 2 else 1) }
+                for (c in 0..2) out[i * 3 + c] /= n
+            }
+            return out
         }
 
         /** Gains from the neutral point, scaled so the strongest channel keeps gain 1 and clipped lights stay white. */

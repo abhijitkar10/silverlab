@@ -68,4 +68,13 @@ class GradeTest {
         val f = frame(512, 512) { _, _, _ -> .1f }; val n = f.width / Q * (f.height / Q); fun mean(l: FloatArray?) = Engine.develop(f, FILMS[0], 1f, light = l).map { parts(it)[1] }.average()
         val plain = mean(null); assertEquals(plain, mean(FloatArray(n) { 1f }), .01); assertTrue(mean(FloatArray(n) { 2f }) > plain + 15); assertTrue(mean(FloatArray(n) { .5f }) < plain - 15)
     }
+    /** Small film and camcorders shrink the photo first, so the light map has to be made for the smaller one. */
+    @Test fun camcorderPhotosCanBeEditedToo() {
+        val f = frame(2560, 1920) { _, y, _ -> if (y < 960) .8f else .01f }
+        for (film in CAMCORDERS) {
+            val s = Engine.fit(f, film); assertEquals(film.width, s.width); assertTrue("${film.name} forgets it came from the sensor", s.raw)
+            fun ground(l: FloatArray?) = Engine.develop(s, film, 1f, light = l).drop(s.width * s.height * 3 / 4).map { parts(it)[1] }.average()
+            val light = dodge(s); assertEquals(s.width / Q * (s.height / Q), light.size); assertTrue(film.name, ground(light) > ground(null) + 1)
+        }
+    }
 }

@@ -218,7 +218,7 @@ fun dodge(f: Frame, amount: Float = 1f): FloatArray {
         return (m[v * sw + u] * (1 - fx) + m[v * sw + u + 1] * fx) * (1 - fy) + (m[(v + 1) * sw + u] * (1 - fx) + m[(v + 1) * sw + u + 1] * fx) * fy
     }
     val sorted = s.sortedArray(); val lo = sorted[sorted.size / 20]; val hi = sorted[sorted.size * 19 / 20]; val centre = s.average().toFloat()
-    val night = ((5 - f.ev) / 6).coerceIn(0f, 1f); val raw = if (f is RawFrame) 1f else .6f         // finished pictures were evened out once already
+    val night = ((5 - f.ev) / 6).coerceIn(0f, 1f); val raw = if (f.raw) 1f else .6f         // finished pictures were evened out once already
     val even = ((hi - lo - 2.5f) / max(hi - lo, 1f)).coerceIn(0f, .42f) * raw
     val out = FloatArray(w * h)
     strips(h, 16) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {

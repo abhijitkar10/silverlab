@@ -1,7 +1,7 @@
 package app.silverlab
 
 /**
- * One film stock, or with [digital] an early digital camera.
+ * One film stock, or with [digital] an early digital camera or camcorder.
  *
  * [curves] is the published density-vs-exposure chart per layer (R, G, B, or one for black and white),
  * fitted as fast, medium and slow crystals: density, speed, spread for each. Speed is in log10 exposure
@@ -11,12 +11,16 @@ package app.silverlab
  * [rms] is granularity x1000 per layer through a 48um aperture. Published for Tri-X (17), Velvia (9) and
  * 500T (7/8/20, raised here because 800T is effectively pushed); the others are scaled by eye from Kodak's
  * Print Grain Index. [grainUm], [edge], [contrast], [sat], [balance] and [halation] are all tuned by eye.
+ *
+ * [frameUm] is the long edge of the film frame: a smaller one is enlarged more, grain and all. [width] is the long edge of
+ * the finished photo, and [soft] how far a sharp edge spreads, in 720ths of the picture's long edge, for small film and lenses.
  */
 class Film(
     val name: String, val like: String, val best: String, val avoid: String, val tip: String,
     val curves: Array<FloatArray>, val rms: FloatArray, val grainUm: Float, val edge: Float,
     val contrast: FloatArray, val sat: Float, val balance: FloatArray, val halation: FloatArray,
     val bw: FloatArray? = null, val reversal: Boolean = false, val digital: Digital? = null,
+    val frameUm: Float = 36000f, val width: Int = Int.MAX_VALUE, val soft: Float = 0f,
 ) {
     /** Brightest highlight worth keeping, relative to a white of 1. Slide film and old sensors have far less room. */
     val headroom get() = if (reversal || digital != null) 2.2f else 5f
@@ -24,9 +28,17 @@ class Film(
 
 /**
  * What makes a [Film] an old digital camera instead. [mix] takes linear Rec.2020 to the camera's own RGB, [clip] is the
- * light its sensor filled up at (grey is .18), which [Film.curves] turn into white, and [width] is the long edge of its photos.
+ * light its sensor filled up at (grey is .18), which [Film.curves] turn into white. Camcorders add the marks of a [tape].
  */
-class Digital(val mix: FloatArray, val clip: Float, val width: Int)
+class Digital(val mix: FloatArray, val clip: Float, val tape: Tape? = null)
+
+/**
+ * What recording on tape does to a picture. Lengths are in 720ths of its long edge, and run along each line: how far a sharp
+ * edge spreads in brightness ([soft]) and in colour ([smear]), and how [late] the colour arrives. [ring] is the bright and
+ * dark outline the camcorder adds to edges, as a share of their height. [noise] and [speckle] are streaks in brightness and
+ * colour, in levels out of 255. [sway] is how far lines wander sideways.
+ */
+class Tape(val soft: Float, val smear: Float, val late: Float, val ring: Float, val noise: Float, val speckle: Float, val sway: Float)
 
 private fun f(vararg v: Float) = v
 
@@ -35,9 +47,14 @@ private fun f(vararg v: Float) = v
  * fitted to public-domain RAW files from raw.pixls.us and the pictures those cameras made from them. [noise] is the grain at mid-grey
  * as a share of the light. Noise, sharpening ([edge]) and glow follow measurements of the same files, set by eye.
  */
-private fun digicam(name: String, like: String, best: String, avoid: String, tip: String, tone: FloatArray, digital: Digital, edge: Float, noise: Float) =
-    Film(name, like, best, avoid, tip, Array(3) { tone }, rms = f(noise, noise * .8f, noise * 1.3f), grainUm = 36000f / digital.width, edge = edge,
-        contrast = f(1f, 1f, 1f), sat = 0f, balance = f(1f, 1f, 1f), halation = f(.02f, .006f, .035f), digital = digital)
+private fun digicam(name: String, like: String, best: String, avoid: String, tip: String, tone: FloatArray, digital: Digital, width: Int, edge: Float, noise: Float) =
+    Film(name, like, best, avoid, tip, Array(3) { tone }, rms = f(noise, noise * .8f, noise * 1.3f), grainUm = 36000f / width, edge = edge,
+        contrast = f(1f, 1f, 1f), sat = 0f, balance = f(1f, 1f, 1f), halation = f(.02f, .006f, .035f), digital = digital, width = width)
+
+/** [tone] is a camcorder's standard brightness curve, with its highlights and blacks set by eye. The noise is all in the tape. */
+private fun camcorder(name: String, like: String, best: String, avoid: String, tip: String, tone: FloatArray, balance: FloatArray, digital: Digital) =
+    Film(name, like, best, avoid, tip, Array(3) { tone }, rms = f(0f, 0f, 0f), grainUm = 25f, edge = 0f,
+        contrast = f(1f, 1f, 1f), sat = 0f, balance = balance, halation = f(.03f, .02f, .04f), digital = digital, width = 1440, soft = 1f)
 
 val PORTRAIT = Film("Portrait 400", "Kodak Portra 400",
     "People, skin, weddings, travel, mixed light", "Scenes that need punchy colour", "+0.3 to +1 for airy, soft skin",
@@ -89,24 +106,43 @@ val STREET = Film("Street 400", "Kodak Tri-X 400",
 val CRISP = digicam("Crisp 2004", "Canon PowerShot G6",
     "Holidays, friends, everyday snaps", "Bright skies: highlights blow out fast", "-0.3 to keep the sky",
     tone = f(0.616f, -0.247f, 0.348f, 0.308f, 0.272f, 0.161f, 0.111f, 0.556f, 0.030f),
-    Digital(f(1.493f, -0.579f, 0.086f, -0.222f, 1.097f, 0.125f, -0.083f, -0.090f, 1.173f), clip = 1.33f, width = 3072), edge = 0.55f, noise = 0.035f)
+    Digital(f(1.493f, -0.579f, 0.086f, -0.222f, 1.097f, 0.125f, -0.083f, -0.090f, 1.173f), clip = 1.33f), width = 3072, edge = 0.55f, noise = 0.035f)
 val PUNCHY = digicam("Punchy 2003", "Fujifilm FinePix S7000",
     "Parties, food, flowers, anything red", "Subtle light and soft skin", "0",
     tone = f(0.037f, -134.323f, 0.264f, 0.549f, -0.218f, 0.290f, 0.475f, 0.432f, 0.200f),
-    Digital(f(1.911f, -1.014f, 0.102f, -0.221f, 1.069f, 0.152f, -0.140f, -0.144f, 1.284f), clip = 1.36f, width = 2848), edge = 0.65f, noise = 0.045f)
+    Digital(f(1.911f, -1.014f, 0.102f, -0.221f, 1.069f, 0.152f, -0.140f, -0.144f, 1.284f), clip = 1.36f), width = 2848, edge = 0.65f, noise = 0.045f)
 val SUNNY = digicam("Sunny 2005", "Kodak EasyShare P880",
     "Blue skies, gardens, beaches", "Night, unless you want the noise", "0, or +0.3 for a washed-out look",
     tone = f(0.489f, -0.417f, 0.371f, 0.438f, 0.254f, 0.191f, 0.116f, 0.526f, 0.040f),
-    Digital(f(1.458f, -0.373f, -0.085f, -0.436f, 1.450f, -0.014f, -0.123f, -0.092f, 1.215f), clip = 1.16f, width = 3264), edge = 0.75f, noise = 0.04f)
+    Digital(f(1.458f, -0.373f, -0.085f, -0.436f, 1.450f, -0.014f, -0.123f, -0.092f, 1.215f), clip = 1.16f), width = 3264, edge = 0.75f, noise = 0.04f)
 val MELLOW = digicam("Mellow 2003", "Olympus E-1",
     "Quiet everyday moments, cafes, pets", "Big prints: photos are only 5 MP", "0",
     tone = f(0.167f, -0.828f, 0.250f, 0.450f, -0.092f, 0.234f, 0.426f, 0.421f, 0.170f),
-    Digital(f(1.386f, -0.510f, 0.124f, -0.222f, 1.126f, 0.096f, -0.157f, 0.009f, 1.148f), clip = 1.27f, width = 2560), edge = 0.6f, noise = 0.04f)
+    Digital(f(1.386f, -0.510f, 0.124f, -0.222f, 1.126f, 0.096f, -0.157f, 0.009f, 1.148f), clip = 1.27f), width = 2560, edge = 0.6f, noise = 0.04f)
+
+// Softness, colour smear and noise follow measurements of public-domain (CC0) recordings, listed in the README, except for
+// VHS, which follows its published limits. The slide curve in Reel 1974 is Velvia's, flattened by eye.
+val REEL = Film("Reel 1974", "Super 8 film",
+    "Gardens, children playing, seaside, sunny days", "Dark rooms, or anything that needs fine detail", "0, or +0.3 for a faded look",
+    CHROME.curves,
+    rms = f(11f, 11f, 12f), grainUm = 6f, edge = .10f,
+    contrast = f(.80f, .78f, .72f), sat = .20f, balance = f(1.10f, 1f, .88f), halation = f(.05f, .015f, 0f), reversal = true,
+    frameUm = 5790f, width = 2000, soft = 4f)
+val FUZZY = camcorder("Fuzzy 1988", "a VHS camcorder", "Birthdays, living rooms, parties, music videos", "Small text and faraway faces", "0",
+    tone = f(0.051f, -2.771f, 0.096f, 0.307f, -0.570f, 0.349f, 0.647f, 0.294f, 0.254f), balance = f(1.05f, 1f, .97f),
+    Digital(f(1.545f, -0.490f, -0.054f, -0.070f, 1.069f, 0.001f, 0.021f, 0.008f, 0.970f), clip = 1.5f, Tape(soft = 5.5f, smear = 18f, late = 4f, ring = .45f, noise = 3f, speckle = 3.5f, sway = .8f)))
+val FAMILY = camcorder("Family 1991", "a Video8 camcorder", "Holidays, school plays, days out, babies", "Scenes that need punchy colour", "0, or +0.3 for a hazy look",
+    tone = f(0.058f, -3.949f, 0.040f, 0.672f, -0.130f, 0.447f, 0.308f, 0.411f, 0.155f), balance = f(1.07f, 1f, .90f),
+    Digital(f(1.381f, -0.334f, -0.046f, -0.047f, 1.042f, 0.005f, 0.038f, 0.055f, 0.907f), clip = 1.35f, Tape(soft = 3.6f, smear = 13f, late = 1f, ring = .34f, noise = 1.5f, speckle = 1.5f, sway = .15f)))
+val TAPE = camcorder("Tape 2001", "a MiniDV camcorder", "Skating, street life, travel, nights out", "Bright skies: highlights blow out fast", "-0.3 to keep the sky",
+    tone = f(0.482f, -0.439f, 0.378f, 0.348f, 0.148f, 0.153f, 0.207f, 0.453f, 0.054f), balance = f(.98f, 1f, 1.04f),
+    Digital(f(1.592f, -0.529f, -0.064f, -0.097f, 1.101f, -0.004f, 0.001f, -0.046f, 1.045f), clip = 1.15f, Tape(soft = 2.2f, smear = 7f, late = 0f, ring = .26f, noise = 1.4f, speckle = 1f, sway = 0f)))
 
 val FILMS = listOf(PORTRAIT, GOLDEN, VIVID, NIGHT, CHROME, STREET)
 val DIGICAMS = listOf(CRISP, PUNCHY, SUNNY, MELLOW)
-/** Everything the app can develop a photo as. */
-val LOOKS = FILMS + DIGICAMS
+val CAMCORDERS = listOf(REEL, FUZZY, FAMILY, TAPE)
+/** Everything the app can develop a photo or record a video as. */
+val LOOKS = FILMS + DIGICAMS + CAMCORDERS
 
 val SHOTS = listOf(
     "Portraits and people" to PORTRAIT,
@@ -123,6 +159,10 @@ val SHOTS = listOf(
     "Early 2000s parties, food" to PUNCHY,
     "Early 2000s blue skies, gardens" to SUNNY,
     "Early 2000s quiet days" to MELLOW,
+    "Seventies home movies, gardens" to REEL,
+    "Eighties birthdays, parties" to FUZZY,
+    "Nineties holidays, family days" to FAMILY,
+    "Early 2000s skating, travel, nights out" to TAPE,
 )
 
 /** Whether a small viewfinder image is mostly strong greens and blues, as foliage, sky and water are. */

@@ -3,8 +3,8 @@
 [![Tests](https://github.com/abhijitkar10/silverlab/actions/workflows/test.yml/badge.svg)](https://github.com/abhijitkar10/silverlab/actions/workflows/test.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
-An Android camera that develops RAW photos like film, or like an early 2000s digital camera. Everything happens on
-the phone: no account, no internet, no ads.
+An Android camera that takes RAW photos and records video that look like film, an early 2000s digital camera or an old
+camcorder. Everything happens on the phone: no account, no internet, no ads.
 
 ![One photo developed on the six films](docs/films.jpg)
 
@@ -12,7 +12,9 @@ the phone: no account, no internet, no ads.
 
 ## What it does
 
-- Six films and four old digital cameras, shown live in the viewfinder.
+- Six films, four old digital cameras and four home-movie cameras, shown live in the viewfinder.
+- Films video from the RAW sensor too, with sound. You can change a clip's look and brightness afterwards.
+- Makes its own colour, white balance, exposure and noise decisions, instead of using the phone's processing.
 - Suggests films for the light, and has a guide to which one suits which shot.
 - Develops a 12-megapixel photo in under a second on a Galaxy S26.
 - **Auto edit** evens out the light, then picks a colour style that suits the photo. You can add your own LUTs too.
@@ -25,7 +27,8 @@ the phone: no account, no internet, no ads.
 
 1. On your phone, download the `.apk` file from the [latest release](https://github.com/abhijitkar10/silverlab/releases/latest).
 2. Open it. Android will ask you to allow installs from your browser or file manager.
-3. Open Silverlab and allow the camera.
+3. Open Silverlab and allow the camera. It asks for the microphone, and to show developing progress as a notification, when
+   you record. If you say no to the microphone, clips are silent.
 
 The phone's camera must share RAW photos with apps. Many recent phones do, and the app tells you if yours doesn't.
 It has only been tested on a Galaxy S26 (Exynos), so reports from other phones are welcome in
@@ -39,7 +42,37 @@ It has only been tested on a Galaxy S26 (Exynos), so reports from other phones a
 - **Open**, or Share from another app, develops an existing photo. RAW files from this app work best.
   Compressed RAW files, such as Expert RAW's, open as their preview picture.
 
-Photos are saved in `Pictures/Silverlab`.
+**Video:** choose a look, tap **Video**, then the red button. While recording you can still change lens, change the exposure
+and tap to focus. When you stop, the clip is developed in the background and then appears in your gallery. Tap the small
+picture to watch it, share it, or develop it again with another film or brightness.
+
+Photos and videos are saved in `Pictures/Silverlab`.
+
+## Video: storage, heat and battery
+
+Silverlab doesn't record finished video. It stores what the sensor saw as a **negative**, and develops that afterwards. This
+is why you can change your mind later, and why it costs more than normal video.
+
+| Size | Picture | Storage the app aims for, a minute |
+|---|---|---|
+| Small | 960 x 720 | 420 MB |
+| Standard (default) | 1440 x 1080 | 910 MB |
+| High | 2016 x 1512 | 1.6 GB |
+
+That is the negative and the finished clip together. These are the app's targets, **not measurements**. After your first clip,
+Settings shows what it really used. The time you have left is shown beside the record button.
+
+- **Heat and battery:** filming keeps the camera, graphics chip and storage busy, so expect a warm phone and a faster drain.
+  How warm and how fast hasn't been measured yet. The app warns you when the phone gets hot, or when storage or battery run
+  low. It stops and saves your clip before any of them becomes a problem, and tells you why.
+- **Developing** pauses while the phone is hot or you're filming. If the app or phone restarts, unfinished clips
+  are developed the next time you open Silverlab.
+- **Negatives** are kept inside the app until you delete them in Settings, one by one or all at once. Removing the app deletes
+  them too. Finished clips stay in your gallery.
+
+In video mode, **Settings** also lets you choose 24 or 30 frames a second, turn sound off, delete each negative once its clip
+is saved, develop only while charging, or use the phone's own processed picture, which is less work for a phone that can't
+keep up.
 
 ## Auto edit
 
@@ -90,7 +123,18 @@ LUTs to remove it. [Fresh LUTs](https://freshluts.com) has many free ones, with 
 | Sunny 2005 | Kodak EasyShare P880 | Blue skies, gardens, beaches |
 | Mellow 2003 | Olympus E-1 | Quiet everyday moments, cafes, pets |
 
-In each pair below, the left photo came straight out of a camera of that family. The right one is Silverlab developing the same RAW file.
+| Camcorder | Similar to | Best for |
+|---|---|---|
+| Reel 1974 | Super 8 film | Gardens, children playing, seaside, sunny days |
+| Fuzzy 1988 | A VHS camcorder | Birthdays, living rooms, parties, music videos |
+| Family 1991 | A Video8 camcorder | Holidays, school plays, days out, babies |
+| Tape 2001 | A MiniDV camcorder | Skating, street life, travel, nights out |
+
+The camcorders work for photos too:
+
+![One photo developed in the four camcorder looks](docs/camcorders.jpg)
+
+In each digicam pair below, the left photo came straight out of a camera of that family. The right one is Silverlab developing the same RAW file.
 
 ![Real camera photos beside Silverlab's versions](docs/digicams.jpg)
 
@@ -108,6 +152,32 @@ In each pair below, the left photo came straight out of a camera of that family.
 **Digicams** cut light off hard where the old sensor filled up, then apply that camera's colour mix and brightness
 curve, with its noise, sharpening and smaller picture size.
 
+**Camcorders** soften the picture along each line, smear the colour further than the brightness, outline the edges, and
+add streaky noise. VHS also makes the lines waver. Reel 1974 is a film, enlarged from a much smaller frame, so its grain
+is big and its video wobbles and flickers slightly.
+
+**Video** starts from the same RAW data as photos. For each frame, the graphics chip takes off the sensor's black level, joins
+each group of red, green and blue pixels into one, shrinks the picture and stores it on a logarithmic curve, which keeps
+detail in both shadows and highlights. That goes into a 10-bit video file, the negative. The look, noise removal, grain,
+glow, sharpening and tape effects are only added when it is developed. Films and Reel 1974 run at 24 frames a second and the
+rest at 30, unless you choose otherwise. Clips are 4:3.
+
+**White balance and exposure** are Silverlab's own. White balance finds the daylight or lamp that best explains the colours in
+the RAW picture. Exposure looks at the RAW brightness, protects highlights, and sets the shutter and ISO itself.
+
+### What still comes from the phone maker
+
+RAW isn't completely untouched, and an app can't change these:
+
+- The sensor joins its small pixels into 12-megapixel RAW frames before any app sees them.
+- On the Galaxy S26, the dark corners of the lens are already corrected in the RAW data. Silverlab assumes other phones do the same.
+- The phone's autofocus and stabiliser move the lens.
+- The numbers that turn sensor colours into real colours are the ones the maker stores in the phone. Silverlab builds its
+  own colours on top of them.
+
+Choosing **The phone** in Settings uses the maker's full processing instead. The app says so if a lens can't stream RAW fast
+enough and it has to do this by itself.
+
 ### How accurate is it?
 
 - **Film curves** were traced from the makers' data sheets and are tested to within 0.025 density: Kodak E-4050
@@ -115,9 +185,14 @@ curve, with its noise, sharpening and smaller picture size.
   800T is made from) and Fujifilm's Velvia 50 bulletin.
 - **Grain ratings** are published for Tri-X, Velvia and 500T, and estimated for the rest. Colour strength, contrast,
   glow, crystal size and edge strength are tuned by eye.
+- **White balance, exposure and noise removal** are set by eye. They haven't been measured against a colour chart.
 - **Digicam colours** were fitted to RAW files and the JPEGs the cameras made from them: two Canons, seven Fujifilms,
   one Kodak and six Olympuses of that era. Tests check them to within 4 levels out of 255 on average. Very strong
   colours can be further off, and Sunny rests on a single photo. Noise and sharpening are set by eye.
+- **Camcorder softness, colour smear, edge outlines and noise** follow measurements of real MiniDV, Video8 and Super 8
+  recordings, listed under [Credits](#credits-and-licence). There are only one or two of each, so they stand for those
+  cameras, not the whole format. No usable VHS recording was found: Fuzzy's softness and smear follow VHS's published
+  limits, and its noise and waver are set by eye. So are all four looks' colours and brightness curves.
 
 Expect close relatives, not copies.
 
@@ -132,13 +207,17 @@ If you share your own version, use your own key and change `applicationId` in `b
 
 | File | What's in it |
 |---|---|
-| `Films.kt` | Every film and digicam, and the guide. **Start here to change a look.** |
+| `Films.kt` | Every film, digicam and camcorder, and the guide. **Start here to change a look.** |
 | `Grade.kt` | Auto edit: the styles, the ranking and reading LUT files |
-| `Engine.kt` | The film and digicam simulation. Plain Kotlin, so it runs and tests without a phone |
-| `Preview.kt` | The same colours as a live viewfinder effect |
+| `Engine.kt` | The simulation that develops photos. Plain Kotlin, so it runs and tests without a phone |
+| `Look.kt` | A faster version of the same looks for the graphics chip, shared by the viewfinder and video |
+| `Chip.kt` | Runs RAW frames and looks on the graphics chip |
+| `Live.kt` | The viewfinder, and recording negatives with sound |
+| `Negative.kt`, `Darkroom.kt` | The negative file, and developing it into a finished clip |
+| `Light.kt` | White balance, exposure, video sizes, and when to warn or stop |
 | `Merge.kt` | Lines up and merges dim-light bursts |
 | `Dng.kt`, `Frame.kt` | Reading RAW files and sensor data |
-| `Camera.kt`, `MainActivity.kt` | RAW capture and the screens |
+| `Camera.kt`, `MainActivity.kt` | The camera and the screens |
 
 To add a film, copy one in `Films.kt`, change its numbers, then add it to `FILMS` and give it a row in `SHOTS`. The
 picker, viewfinder, Compare and guide pick it up from there, and the tests check that grey stays grey.
@@ -147,10 +226,17 @@ picker, viewfinder, Compare and guide pick it up from there, and the tests check
 
 - Frames in a burst are lined up to the nearest two pixels, which softens the finest detail slightly.
 - With RAW saving on, the RAW file from a burst holds its first frame, not the merged one.
-- Suggestions don't recognise places or objects, only light, faces and colour. They cover the films, not the digicams.
+- Suggestions don't recognise places or objects, only light, faces and colour. They cover the films, not the other looks.
 - Auto edit ranks styles with rules tuned by eye on about 20 photos, so treat its choice as a suggestion.
-- The viewfinder shows colour and contrast. Grain, glow, edge effects and Auto edit appear in the photo.
-- Lens shading correction is assumed to be applied by the phone.
+- The viewfinder and video use simpler grain, glow and edges than photos, to keep up with the camera. Auto edit is for
+  photos, and only shows once one is taken.
+- Video from RAW is new. It has been tested on an Android emulator, **not yet on a real phone**, so its speed, heat, battery use
+  and sound timing are unknown. If it can't keep up, the app tells you. Try the Small size, or **The phone** in Settings.
+- Video can't merge several shots like photos do, so it is noisier in dim light.
+- Wide lenses bend straight lines slightly, and Silverlab doesn't correct that.
+- The picture freezes for a moment when you change lens while recording. You can't switch between the front and back cameras.
+- Leaving the app ends the clip. If the app crashes while filming, the last seconds are lost and the rest is recovered.
+- Changing a clip's look saves another clip, and leaves the first one.
 
 ## Credits and licence
 
@@ -162,6 +248,13 @@ The example photos, and the ones the digicams were fitted to, are public domain 
 
 Five of the edit styles started from [Remotion's LUT recipes](https://github.com/remotion-dev/remotion/tree/main/packages/luts)
 by Jonny Burger, also MIT ([notice](src/main/assets/NOTICE.txt)).
+
+The camcorders were measured from CC0 recordings on the Internet Archive:
+[out_20190702](https://archive.org/details/out_20190702) and
+[jr_aerotow_2004](https://archive.org/details/jr_aerotow_2004) (MiniDV),
+[Valbondione 1991](https://archive.org/details/19910825-valbondione) (Video8), and
+[The streets of South Minneapolis 1978](https://archive.org/details/thestreetsofsouthminneapolis1978) and
+[Vet Times, Pierce College 1974](https://archive.org/details/vettimespiercecollege1974) (Super 8 and 8 mm). None of that footage is in this project.
 
 This project is not affiliated with or endorsed by Kodak, Fujifilm, CineStill, Canon or Olympus. Their names are only
 used to say what each look resembles.

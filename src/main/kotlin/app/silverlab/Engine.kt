@@ -10,7 +10,6 @@ import kotlin.math.*
  * factor of ten in light. Working in x lets layers with different curves be compared and mixed.
  */
 object Engine {
-    private const val FRAME_UM = 36000f                     // long edge of a 35mm frame
     private const val APERTURE = PI * 24 * 24               // granularity is measured through a 48um hole
     private val SIZES = floatArrayOf(1f, .75f, .55f)        // fast crystals are bigger than slow ones
     private const val SLIDE_GREY = .745f                    // density at which a slide shows 18% grey
@@ -36,6 +35,8 @@ object Engine {
         val anchor = FloatArray(layers)
         val grey = FloatArray(layers)
         val slope = FloatArray(layers)
+        /** Grain strength per layer, for crystals that each read 1 through the granularity aperture. */
+        val rough = FloatArray(layers)
         internal val table: Array<FloatArray>               // per exposure: x, then grain strength of each crystal size
         private val print: Array<FloatArray>
 
@@ -50,7 +51,7 @@ object Engine {
         private fun reach(c: Int, d: Double): Double { var a = -4.0; var b = 6.0; repeat(50) { val m = (a + b) / 2; if (density(c, m) < d) a = m else b = m }; return a }
 
         init {
-            if (film.digital != null) slope.fill(1f) else for (c in 0 until layers) {
+            if (film.digital != null) { slope.fill(1f); for (c in 0 until layers) rough[c] = .1f * film.rms[c] } else for (c in 0 until layers) {
                 val all = (0..2).sumOf { film.curves[c][it * 3].toDouble() }
                 if (film.reversal) anchor[c] = reach(c, all - SLIDE_GREY / film.contrast[c]).toFloat()
                 val a = anchor[c].toDouble()
@@ -71,13 +72,13 @@ object Engine {
             // A digital sensor counts light until it's full. The fewer the counts, the more they scatter.
             table = film.digital?.let { d -> Array(3) { c -> FloatArray(STEPS * 4) {
                 val e = Float.fromBits(BASE + (it / 4 shl SHIFT) + (1 shl (SHIFT - 1)))
-                if (it % 4 == 0) log10(min(e, d.clip) / .18f) else if (e > d.clip) 0f else min(.3f, .1f * film.rms[c] * sqrt(.18f / e + (.03f / e).pow(2)))
+                if (it % 4 == 0) log10(min(e, d.clip) / .18f) else if (e > d.clip) 0f else min(.3f, rough[c] * sqrt(.18f / e + (.03f / e).pow(2)))
             } } } ?: Array(layers) { c ->
                 fun spread(j: Int, lx: Double) = developed(c, j, lx).let { p -> sqrt(film.curves[c][j * 3] * p * (1 - p)) * SIZES[j] }
                 // Granularity is quoted at density 1 above clear film.
                 val total = (0..2).sumOf { film.curves[c][it * 3].toDouble() }
                 val at = reach(c, if (film.reversal) total - 1 else 1.0)
-                val k = film.rms[c] / 1000 / sqrt((0..2).sumOf { spread(it, at).pow(2) }) / slope[c]
+                val k = film.rms[c] / 1000 / sqrt((0..2).sumOf { spread(it, at).pow(2) }) / slope[c]; rough[c] = k.toFloat()
                 FloatArray(STEPS * 4) {
                     val e = Float.fromBits(BASE + (it / 4 shl SHIFT) + (1 shl (SHIFT - 1))); val lx = log10(e / .18) + anchor[c]
                     (if (it % 4 == 0) (density(c, lx) - grey[c]) / slope[c] else spread(it % 4 - 1, lx) * k).toFloat()
@@ -155,10 +156,12 @@ object Engine {
     }
     /** Develops a blank strip, so a film's tables and crystals (and Android's compiler) are ready for the first photo. */
     fun prepare(film: Film, longEdge: Int) {
-        if (synchronized(this) { film to FRAME_UM / longEdge in grains }) return
+        if (synchronized(this) { film to film.frameUm / (if (film.soft > 0) min(longEdge, film.width) else longEdge) in grains }) return
         val one = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-        develop(RawFrame(ShortArray(longEdge * 512), longEdge, 512, 0, FloatArray(4), 1023f, FloatArray(3) { 1f }, one, 8f, 0), film, 1f)
+        develop(fit(RawFrame(ShortArray(longEdge * 512), longEdge, 512, 0, FloatArray(4), 1023f, FloatArray(3) { 1f }, one, 8f, 0), film), film, 1f)
     }
+    /** The frame to hand to [develop]: small film and camcorders start from a smaller, softer one. */
+    fun fit(f: Frame, film: Film) = if (film.soft > 0) SoftFrame(f, film) else f
 
     /** Exposure gain: keeps dark scenes dark and stops bright areas running far past what [film] can hold. */
     fun meter(luma: FloatArray, ev: Float, film: Film): Float {
@@ -178,10 +181,10 @@ object Engine {
 
     /** Lights that filled the sensor were really brighter than recorded. In a finished picture, white is mostly just white. */
     private fun unclip(f: Frame, r: Float, g: Float, b: Float): Float {
-        val c = ((max(r, max(g, b)) - .9f) * 10).coerceIn(0f, 1f); return 1 + (if (f is RawFrame) 4 else 1) * c * c
+        val c = ((max(r, max(g, b)) - .9f) * 10).coerceIn(0f, 1f); return 1 + (if (f.raw) 4 else 1) * c * c
     }
 
-    private fun blur(src: FloatArray, w: Int, h: Int, sigma: Float): FloatArray {
+    internal fun blur(src: FloatArray, w: Int, h: Int, sigma: Float): FloatArray {
         val r = ceil(sigma * 3).toInt(); val k = FloatArray(r + 1) { exp(-.5f * (it / sigma).pow(2)) }
         val total = k[0] + 2 * k.drop(1).sum(); for (i in k.indices) k[i] /= total
         val tmp = FloatArray(w * h); val out = FloatArray(w * h)
@@ -202,7 +205,7 @@ object Engine {
     private class Bath(f: Frame, film: Film, gain: Float, light: FloatArray?) {
         val w = f.width / Q; val h = f.height / Q
         val stock = stock(film)
-        private val px = max(f.width, f.height) / FRAME_UM / Q
+        private val px = max(f.width, f.height) / film.frameUm / Q
         private val exposed = Array(3) { c -> f.small.let { q -> FloatArray(w * h) { val o = it * 3; q[o + c] * unclip(f, q[o], q[o + 1], q[o + 2]) * gain * (light?.get(it) ?: 1f) * film.balance[c] } } }
         /** Halation: light bounced back off the film base into each layer, or null where there is none. */
         val glow = Array(3) { c ->
@@ -226,6 +229,7 @@ object Engine {
     fun proof(f: Frame, film: Film, gain: Float, light: FloatArray? = null): IntArray {
         val b = Bath(f, film, gain, light); val x = b.x
         return IntArray(b.w * b.h) { if (film.bw != null) b.stock.mono(x[0][it]) else b.stock.colour(x[0][it], x[1][it], x[2][it], 0f, 0f, 0f) }
+            .also { px -> film.digital?.tape?.let { tape(px, b.w, b.h, f.rotation, it, f.seed) } }
     }
 
     /** Colour of a large flat patch, without grain. */
@@ -267,7 +271,7 @@ object Engine {
     fun develop(f: Frame, film: Film, gain: Float, seed: Int = f.seed, light: FloatArray? = null): IntArray {
         val w = f.width; val h = f.height; val out = IntArray(w * h)
         val bath = Bath(f, film, gain, light); val stock = bath.stock; val spent = bath.spent(); val glow = bath.glow
-        val tiles = grain(film, FRAME_UM / max(w, h)).tiles
+        val tiles = grain(film, film.frameUm / max(w, h)).tiles
         val gw = bath.w; val gh = bath.h; val n = stock.layers; val hal = film.halation; val bal = film.balance; val mix = film.bw
         // Digital cameras ease off sharpening in the dark, where it would mostly sharpen noise.
         val edge = if (film.digital != null && f is RawFrame) film.edge * (f.ev / 7).coerceIn(.2f, 1f) else film.edge
@@ -306,6 +310,55 @@ object Engine {
                 }
             }
         }
+        film.digital?.tape?.let { tape(out, w, h, f.rotation, it, seed) }
         return out
+    }
+
+    /** Average over [r] samples either side, twice, which spreads a point into a triangle. */
+    private fun smooth(a: FloatArray, tmp: FloatArray, r: Int) { if (r > 0) repeat(2) {
+        val n = a.size; var s = 0f; for (i in -r..r) s += a[i.coerceIn(0, n - 1)]
+        for (i in 0 until n) { tmp[i] = s / (2 * r + 1); s += a[min(n - 1, i + r + 1)] - a[max(0, i - r)] }
+        System.arraycopy(tmp, 0, a, 0, n)
+    } }
+    /** How far to average so that a sharp edge spreads over [d] 720ths of a picture [s] times that size. */
+    private fun reach(d: Float, s: Float) = (d * s / 1.106f / 2 - .5f).roundToInt().coerceAtLeast(0)
+
+    /** One line of tape noise, streaky because tape can't change quickly along a line: brightness, then two colours. */
+    private fun streaks(t: Tape, s: Float, n: Int, seed: Long): Array<FloatArray> {
+        val rng = java.util.SplittableRandom(seed); val tmp = FloatArray(n)
+        return Array(3) { c -> FloatArray(n) { sqrt(-2 * ln(1 - rng.nextDouble())).toFloat() * cos(2 * PI * rng.nextDouble()).toFloat() }.also { a ->
+            smooth(a, tmp, reach(if (c == 0) t.soft else t.smear * .6f, s)); val k = (if (c == 0) t.noise else t.speckle) / sqrt(a.sumOf { (it * it).toDouble() } / n).toFloat(); for (i in a.indices) a[i] *= k } }
+    }
+    /** A patch of a film's crystals, or of a tape's noise, for pictures [width] across. */
+    fun speckles(film: Film, width: Int): Array<FloatArray> {
+        val t = film.digital?.tape ?: return Grain(film, film.frameUm / width).tiles
+        val s = width / 720f; val size = Grain.N; val lines = (size / s).roundToInt(); val rows = Array(lines) { streaks(t, s, size, it + 1L) }
+        return Array(3) { c -> FloatArray(size * size) { i -> val v = i / size / s; val f = v - v.toInt(); rows[v.toInt() % lines][c][i % size] * (1 - f) + rows[(v.toInt() + 1) % lines][c][i % size] * f } }
+    }
+
+    /** Records finished pixels to tape and plays them back. Lines run across the picture as it will be seen, so [rotation] matters. */
+    private fun tape(px: IntArray, w: Int, h: Int, rotation: Int, t: Tape, seed: Int) {
+        val side = rotation % 180 != 0; val n = if (side) h else w; val lines = if (side) w else h; val s = max(w, h) / 720f
+        strips(lines, 32) { l0, l1 ->
+            val y = FloatArray(n); val u = FloatArray(n); val v = FloatArray(n); val tmp = FloatArray(n)
+            var at = -1; var above = emptyArray<FloatArray>(); var below = above
+            for (l in l0 until l1) {
+                val (start, step) = when (rotation) { 90 -> (h - 1) * w + l to -w; 180 -> (h - 1 - l) * w + w - 1 to -1; 270 -> w - 1 - l to w; else -> l * w to 1 }
+                for (i in 0 until n) { val c = px[start + i * step]; val r = c shr 16 and 255; val g = c shr 8 and 255; val b = c and 255
+                    y[i] = .299f * r + .587f * g + .114f * b; u[i] = b - y[i]; v[i] = r - y[i] }
+                smooth(y, tmp, reach(t.soft, s)); smooth(u, tmp, reach(t.smear, s)); smooth(v, tmp, reach(t.smear, s))
+                val row = l / s; val k = row.toInt(); val f = row - k
+                if (k != at) { above = if (k == at + 1 && at >= 0) below else streaks(t, s, n, seed * 100_003L + k); below = streaks(t, s, n, seed * 100_003L + k + 1); at = k }
+                val shift = (t.sway * s * (sin(row * .045f + seed % 7) + .25f * (above[0][0] * (1 - f) + below[0][0] * f) / t.noise)).roundToInt()
+                val late = (t.late * s).roundToInt(); val out = (t.soft * s).roundToInt()
+                for (i in 0 until n) {
+                    val j = (i + shift).coerceIn(0, n - 1); val q = (j - late).coerceAtLeast(0)
+                    val l2 = y[j] + t.ring * (y[j] - (y[max(0, j - out)] + y[min(n - 1, j + out)]) / 2) + above[0][i] * (1 - f) + below[0][i] * f
+                    val u2 = u[q] + above[1][i] * (1 - f) + below[1][i] * f; val v2 = v[q] + above[2][i] * (1 - f) + below[2][i] * f
+                    fun code(x: Float) = (x + .5f).toInt().coerceIn(0, 255)
+                    px[start + i * step] = -0x1000000 or (code(l2 + v2) shl 16) or (code(l2 - .1942f * u2 - .5094f * v2) shl 8) or code(l2 + u2)
+                }
+            }
+        }
     }
 }
