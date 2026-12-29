@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.media.ExifInterface
+import android.media.FaceDetector
 import android.net.Uri
 import android.os.*
 import android.provider.MediaStore.MediaColumns as MC
@@ -28,6 +29,9 @@ private const val LINE = 0xFF48484A.toInt()
 private const val TEXT = 0xFFF2F2F7.toInt()
 private const val MUTED = 0xFFAEAEB2.toInt()
 private const val HINT = 0xFFFFD60A.toInt()
+private val PLAIN = Grade("None", "Film only", { 0f }) {}
+private val BEST = Grade("Auto", "Best match", { 0f }) {}
+private val ADD = Grade("Add LUT", "Your .cube file", { 0f }) {}
 private val KEEP = listOf("Make", "Model", "DateTime", "DateTimeOriginal", "ExposureTime", "FNumber", "ISOSpeedRatings", "FocalLength")
 
 class MainActivity : Activity(), TextureView.SurfaceTextureListener {
@@ -45,13 +49,13 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var guide: View
     private lateinit var review: View
     private lateinit var compare: View
-    private lateinit var proofs: List<ImageView>
     private lateinit var marker: View
     private lateinit var hold: TextView
     private lateinit var reviewPhoto: ZoomView
     private lateinit var saveCopy: TextView
-    private lateinit var shootStrip: Strip
-    private lateinit var reviewStrip: Strip
+    private lateinit var shootStrip: Strip<Film>
+    private lateinit var reviewStrip: Strip<Film>
+    private lateinit var gradeStrip: Strip<Grade>
 
     private var film = PORTRAIT
     private var ev = 0f
@@ -71,18 +75,28 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private var shot: Frame? = null
     private var shotFilm = PORTRAIT
     private var shotEv = 0f
-    private class Print(val bitmap: Bitmap, val frame: Frame, val film: Film, val ev: Float, var uri: Uri?)
+    private var shotGrade = PLAIN
+    private var shotStrength = 1f
+    private var autoEdit = false
+    private var editing = false
+    /** The user's own LUT files. */
+    private val luts = java.util.concurrent.CopyOnWriteArrayList<Grade>()
+    /** What editing one photo needs: evened-out light, what's in it, and the grades ranked for it. */
+    private class Desk(val frame: Frame, val film: Film, val ev: Float, val known: Int, val light: FloatArray, val scene: Scene, val picks: List<Pick>)
+    @Volatile private var desk: Desk? = null
+    private class Print(val bitmap: Bitmap, val frame: Frame, val about: String, var uri: Uri?)
     private var print: Print? = null
     @Volatile private var job = 0
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         film = LOOKS.find { it.name == prefs.getString("film", null) } ?: PORTRAIT
-        saveRaw = prefs.getBoolean("raw", false)
+        saveRaw = prefs.getBoolean("raw", false); autoEdit = prefs.getBoolean("edit", false)
+        darkroom.execute { lutFiles().forEach { file -> runCatching { luts += lut(file.nameWithoutExtension, file.inputStream()) }.onFailure { Log.w("Silverlab", "Can't read ${file.name}", it) } } }
         camera = Camera(this,
             onLight = { v, faces -> ui.post {
                 light = v; val s = suggest(v, faces, natural)
-                if (s == lately) shootStrip.hint(s) else lately = s         // wait for two in a row, so it doesn't flicker
+                if (s == lately) shootStrip.hint(s, "Suits this light") else lately = s         // wait for two in a row, so it doesn't flicker
             } },
             onShot = { first, rest -> ui.post { ready(); received(first, rest) } },
             onError = { ui.post { ready(); say(it) } })
@@ -159,13 +173,13 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     /** Merges a night burst, then develops it. */
     private fun received(first: RawFrame, rest: MutableList<ShortArray>) {
-        if (rest.isEmpty()) return develop(first, film, ev, save = true)
+        shotGrade = if (autoEdit) BEST else PLAIN; if (rest.isEmpty()) return develop(first, film, ev, save = true)
         val film = film; val ev = ev; val n = rest.size + 1; wait(true)
         darkroom.execute {
             val f = runCatching { timed("Merged $n frames") {
                 val m = Merge(first); m.addAll(rest); Log.d("Silverlab", "Used ${m.depth} frames per pixel"); m.result().also { it.exif = first.exif }
             } }.getOrDefault(first)
-            ui.post { wait(false); develop(f, film, ev, save = true) }
+            ui.post { wait(false); shotGrade = if (autoEdit) BEST else PLAIN; develop(f, film, ev, save = true) }
         }
     }
 
@@ -181,7 +195,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 wait(false)
                 if (f == null) return@post say("Silverlab can't read that file")
                 if (!raw) say("This kind of RAW can't be read, so its preview picture is used")
-                develop(f, film, 0f, save = false); openReview()
+                shotGrade = if (autoEdit) BEST else PLAIN; develop(f, film, 0f, save = false); openReview()
             }
         }
     }
@@ -195,7 +209,32 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         return PictureFrame(px, b.width, b.height).also { f -> f.exif = runCatching {
             contentResolver.openInputStream(uri)!!.use { s -> val e = ExifInterface(s); KEEP.mapNotNull { k -> e.getAttribute(k)?.let { k to it } }.toMap() } }.getOrDefault(emptyMap()) }
     }
-    @Deprecated("Fine for a plain Activity") override fun onActivityResult(code: Int, result: Int, data: Intent?) { data?.data?.let(::load) }
+    @Deprecated("Fine for a plain Activity") override fun onActivityResult(code: Int, result: Int, data: Intent?) { data?.data?.let { if (code == 2) addLut(it) else load(it) } }
+
+    private fun lutFiles() = java.io.File(filesDir, "luts").apply { mkdirs() }.listFiles()!!.sortedBy { it.lastModified() }
+    private fun lut(name: String, from: java.io.InputStream) = from.bufferedReader().useLines { Lut.read(it) }.let { t -> Grade(name, "Your LUT", { .3f }, t::paint) }
+    /** Keeps a copy of a .cube file and uses it on the open photo. */
+    private fun addLut(uri: Uri) {
+        wait(true)
+        darkroom.execute {
+            val name = (contentResolver.query(uri, arrayOf(MC.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "My LUT").substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N} _.-]"), " ").trim().take(24).ifEmpty { "My LUT" }
+            val file = java.io.File(filesDir, "luts/$name.cube")
+            val new = runCatching {
+                require(GRADES.none { it.name == name } && !file.exists()) { "You already have a LUT called $name" }
+                lut(name, contentResolver.openInputStream(uri)!!).also { contentResolver.openInputStream(uri)!!.use { i -> file.outputStream().use { o -> i.copyTo(o) } } }
+            }
+            ui.post { wait(false); new.onSuccess { luts += it; shot?.let { f -> shotGrade = it; shotStrength = .8f; develop(f, shotFilm, shotEv, save = false) } }
+                .onFailure { file.takeIf { f -> luts.none { l -> l.name == f.nameWithoutExtension } }?.delete(); say(if (it is IllegalArgumentException) it.message!! else "Couldn't open that LUT") } }
+        }
+    }
+    private fun dropLut(g: Grade) {
+        if (g !in luts) return
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setMessage("Remove ${g.name} from Silverlab? Your photos keep their look.")
+            .setNegativeButton("Keep", null).setPositiveButton("Remove") { _, _ ->
+                luts -= g; java.io.File(filesDir, "luts/${g.name}.cube").delete()
+                if (shotGrade === g) { shotGrade = PLAIN; shot?.let { develop(it, shotFilm, shotEv, save = false) } } else showGrades()
+            }.show()
+    }
 
     /** Turns a developed photo the right way up, shrinking it if its long edge is over [size]. */
     private fun upright(px: IntArray, w: Int, h: Int, turn: Int, size: Int = max(w, h)): Bitmap {
@@ -203,24 +242,39 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         return if (turn == 0 && k == 1f) flat else Bitmap.createBitmap(flat, 0, 0, w, h, Matrix().apply { setScale(k, k); postRotate(turn.toFloat()) }, k < 1f)
     }
 
+    /** Gets a photo ready to edit, unless the last one still fits. Runs in the darkroom. */
+    private fun desk(f: Frame, film: Film, ev: Float): Desk {
+        val own = luts.toList(); desk?.let { if (it.frame === f && it.film === film && it.ev == ev && it.known == own.hashCode()) return it }
+        val light = dodge(f); val px = Engine.proof(f, film, Engine.meter(f, film) * 2f.pow(ev), light)
+        val small = upright(px, f.width / Q, f.height / Q, f.rotation, 480).let { Bitmap.createBitmap(it, 0, 0, it.width and -2, it.height) }.copy(Bitmap.Config.RGB_565, false)
+        val people = runCatching { FaceDetector(small.width, small.height, 1).findFaces(small, arrayOfNulls(1)) > 0 }.getOrDefault(false)
+        val s = Scene(px, f, people); return Desk(f, film, ev, own.hashCode(), light, s, recommend(s, GRADES + own)).also { desk = it }
+    }
+
     private fun develop(f: Frame, film: Film, ev: Float, save: Boolean) {
-        shot = f; shotFilm = film; shotEv = ev; wait(true)
+        shot = f; shotFilm = film; shotEv = ev; val grade = shotGrade; val strength = shotStrength; wait(true)
         val mine = ++job
         darkroom.execute {
             // Skip looks the user has already moved past; never skip a new photo.
             val done = if (!save && mine != job) null else runCatching {
-                val px = timed("Developed ${f.width}x${f.height} EV ${f.ev} on ${film.name}") { Engine.develop(f, film, Engine.meter(f, film) * 2f.pow(ev)) }
-                Print(upright(px, f.width, f.height, f.rotation, film.digital?.width ?: Int.MAX_VALUE), f, film, ev, null).also { if (save) it.uri = timed("Saved") { write(it) } }
+                val gain = Engine.meter(f, film) * 2f.pow(ev)
+                val d = if (grade === PLAIN) null else timed("Read the scene") { desk(f, film, ev) }
+                val pick = d?.let { if (grade === BEST) it.picks[0] else Pick(grade, strength, 0f) }
+                val px = timed("Developed ${f.width}x${f.height} EV ${f.ev} on ${film.name}") { Engine.develop(f, film, gain, light = d?.light) }
+                if (pick != null) timed("Edited as ${pick.grade.name} ${pick.strength}") { edit(d.scene, pick.grade, pick.strength).apply(px) }
+                val about = film.name + (if (ev == 0f) "" else String.format(Locale.US, ", %+.1f EV", ev)) + (pick?.let { ", ${it.grade.name} ${Math.round(it.strength * 100)}%" } ?: "")
+                pick to Print(upright(px, f.width, f.height, f.rotation, film.digital?.width ?: Int.MAX_VALUE), f, about, null).also { if (save) it.uri = timed("Saved") { write(it) } }
             }
             ui.post {
                 wait(false)
-                done?.onSuccess { p ->
+                done?.onSuccess { (pick, p) ->
                     if (save && p.uri == null) say("Couldn't save the photo. Is storage full?")
                     if (mine == job) {
                         val bmp = p.bitmap; print = p; reviewPhoto.photo = bmp; saveCopy.visibility = if (save) View.INVISIBLE else View.VISIBLE
                         thumb.setImageBitmap(Bitmap.createScaledBitmap(bmp, 160, 160 * bmp.height / bmp.width, true))
+                        if (pick != null) { shotGrade = pick.grade; shotStrength = pick.strength }; showGrades()
                     }
-                }?.onFailure { say("Couldn't develop that photo") }
+                }?.onFailure { Log.e("Silverlab", "Couldn't develop", it); say("Couldn't develop that photo") }
             }
         }
     }
@@ -235,7 +289,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         if (!ok) contentResolver.delete(uri, null, null)
         else runCatching { contentResolver.openFileDescriptor(uri, "rw")!!.use { fd -> ExifInterface(fd.fileDescriptor).apply {
             p.frame.exif.forEach(::setAttribute); setAttribute(ExifInterface.TAG_SOFTWARE, "Silverlab"); setAttribute(ExifInterface.TAG_ORIENTATION, "1")
-            setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, p.film.name + if (p.ev == 0f) "" else String.format(Locale.US, ", %+.1f EV", p.ev)); saveAttributes()
+            setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, p.about); saveAttributes()
         } } }.onFailure { Log.w("Silverlab", "No camera details saved", it) }
         return uri.takeIf { ok }
     }
@@ -261,40 +315,44 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun gap() = Space(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
     private fun <V : View> V.sized(w: Int, h: Int, weight: Float = 0f): V { layoutParams = LinearLayout.LayoutParams(w, h, weight); return this }
 
-    /** Row of films. The second line says what each film resembles, or flags it when it suits the light. */
-    private inner class Strip(val pick: (Film) -> Unit) : HorizontalScrollView(this@MainActivity) {
+    /** Row of things to pick from: a name, a line about it that [hint] can replace, and an underline on the chosen one. */
+    private inner class Strip<T>(val name: (T) -> String, val about: (T) -> String, val hold: (T) -> Unit = {}, val pick: (T) -> Unit) : HorizontalScrollView(this@MainActivity) {
         private val row = bar()
-        private var hinted = emptyList<Film>()
-        init {
-            isHorizontalScrollBarEnabled = false; setPadding(dp(8), 0, dp(8), 0); clipToPadding = false; addView(row)
-            LOOKS.forEach { f ->
-                row.addView(column(label(f.name, 15f, bold = true), label("Like ${f.like}", 12f, MUTED), View(context).sized(-1, dp(2)).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(6) })
-                    .apply { setPadding(dp(8), dp(8), dp(8), 0); clickable { pick(f) } })
+        private var items = emptyList<T>()
+        private var hinted = emptyList<T>()
+        init { isHorizontalScrollBarEnabled = false; setPadding(dp(8), 0, dp(8), 0); clipToPadding = false; addView(row) }
+        fun fill(new: List<T>) {
+            if (new == items) return
+            items = new; hinted = emptyList(); row.removeAllViews()
+            new.forEach { f ->
+                row.addView(column(label(name(f), 15f, bold = true), label(about(f), 12f, MUTED), View(context).sized(-1, dp(2)).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(6) })
+                    .apply { setPadding(dp(8), dp(8), dp(8), 0); clickable { pick(f) }; setOnLongClickListener { hold(f); true } })
             }
         }
-        fun hint(f: List<Film>) { if (f != hinted) { hinted = f; LOOKS.forEachIndexed { i, x -> ((row.getChildAt(i) as ViewGroup).getChildAt(1) as TextView).apply {
-            text = if (x in f) "Suits this light" else "Like ${x.like}"; setTextColor(if (x in f) HINT else MUTED) } } } }
-        fun select(f: Film) = LOOKS.forEachIndexed { i, x ->
+        fun hint(f: List<T>, text: String) { if (f != hinted) { hinted = f; items.forEachIndexed { i, x -> ((row.getChildAt(i) as ViewGroup).getChildAt(1) as TextView).apply {
+            this.text = if (x in f) text else about(x); setTextColor(if (x in f) HINT else MUTED) } } } }
+        fun select(f: T) = items.forEachIndexed { i, x ->
             val cell = row.getChildAt(i) as ViewGroup; cell.isSelected = x === f
             cell.getChildAt(2).setBackgroundColor(if (x === f) TEXT else Color.TRANSPARENT); (cell.getChildAt(0) as TextView).setTextColor(if (x === f) TEXT else MUTED)
             if (x === f) post { smoothScrollTo(cell.left - (width - cell.width) / 2, 0) }
         }
     }
+    private fun films(pick: (Film) -> Unit) = Strip({ it.name }, { "Like ${it.like}" }, pick = pick).apply { fill(LOOKS) }
 
-    private fun exposure(onMove: (Float) -> Unit, onDone: (Float) -> Unit): Pair<View, SeekBar> {
-        val value = label("0 EV", 13f, MUTED).apply { minWidth = dp(64); gravity = Gravity.END }
+    private fun slider(name: String, steps: Int, start: Int, text: (Int) -> String, onMove: (Int) -> Unit, onDone: (Int) -> Unit): Pair<View, SeekBar> {
+        val value = label(text(start), 13f, MUTED).apply { minWidth = dp(64); gravity = Gravity.END }
         val seek = SeekBar(this).apply {
-            max = 40; progress = 20; contentDescription = "Exposure"
+            max = steps; progress = start; contentDescription = name
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
-                    val v = (p - 20) / 10f; value.text = if (p == 20) "0 EV" else String.format(Locale.US, "%+.1f EV", v); if (user) onMove(v)
-                }
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { value.text = text(p); if (user) onMove(p) }
                 override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) = onDone((s.progress - 20) / 10f)
+                override fun onStopTrackingTouch(s: SeekBar) = onDone(s.progress)
             })
         }
-        return bar(label("Exposure", 13f, MUTED), seek.sized(0, dp(40), 1f), value).apply { setPadding(dp(16), 0, dp(16), 0) } to seek
+        return bar(label(name, 13f, MUTED), seek.sized(0, dp(40), 1f), value).apply { setPadding(dp(16), 0, dp(16), 0) } to seek
     }
+    private fun exposure(onMove: (Float) -> Unit, onDone: (Float) -> Unit) = slider("Exposure", 40, 20,
+        { if (it == 20) "0 EV" else String.format(Locale.US, "%+.1f EV", (it - 20) / 10f) }, { onMove((it - 20) / 10f) }, { onDone((it - 20) / 10f) })
 
     private fun choose(f: Film) { film = f; prefs.edit().putString("film", f.name).apply(); shootStrip.select(f); look(); darkroom.execute { Engine.prepare(f, longEdge) } }
 
@@ -310,7 +368,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         marker = View(this).apply { alpha = 0f; background = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setStroke(dp(2), HINT) } }
         hold = label("", 15f, bold = true).apply { visibility = View.GONE; setPadding(dp(12), dp(6), dp(12), dp(6)); background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(BG) }; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         rawButton = button("") { saveRaw = !saveRaw; prefs.edit().putBoolean("raw", saveRaw).apply(); showRaw() }; showRaw()
-        shootStrip = Strip(::choose)
+        shootStrip = films(::choose)
         thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo"; clickable { if (print != null) openReview() } }
         busy = ProgressBar(this).apply { visibility = View.GONE }
         shutter = View(this).apply {
@@ -348,43 +406,82 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun showRaw() { rawButton.text = if (saveRaw) "RAW saved too" else "JPEG only"; rawButton.contentDescription = "File format: ${rawButton.text}" }
 
     private lateinit var reviewSeek: SeekBar
+    private lateinit var strengthSeek: SeekBar
     private lateinit var reviewBusy: ProgressBar
+    private lateinit var tabs: (Boolean) -> Unit
     private fun buildReview(): View {
         reviewPhoto = ZoomView(this).apply { contentDescription = "Developed photo. Double-tap for full size." }
         reviewBusy = ProgressBar(this).apply { visibility = View.GONE }
-        reviewStrip = Strip { f -> shot?.let { reviewStrip.select(f); develop(it, f, shotEv, save = false) } }
+        reviewStrip = films { f -> shot?.let { reviewStrip.select(f); develop(it, f, shotEv, save = false) } }
+        gradeStrip = Strip({ it.name }, { it.about }, ::dropLut, ::grade)
         saveCopy = button("Save copy") {
             val b = print ?: return@button; saveCopy.visibility = View.INVISIBLE
             darkroom.execute { b.uri = write(b); val u = b.uri; ui.post { say(if (u != null) "Saved to Pictures/Silverlab" else "Couldn't save the photo") } }
         }
         val (row, seek) = exposure({}, { v -> shot?.let { develop(it, shotFilm, v, save = false) } }); reviewSeek = seek
+        val (strength, amount) = slider("Strength", 100, 100, { "$it%" }, {}, { v -> shotStrength = v / 100f; if (shotGrade !== PLAIN) shot?.let { develop(it, shotFilm, shotEv, save = false) } }); strengthSeek = amount
+        val film = button("Film") { tabs(false) }; val edit = button("Auto edit") { tabs(true) }
+        val always = button("") {}; fun say() { always.text = if (autoEdit) "New photos: edited" else "New photos: film only" }; say()
+        always.setOnClickListener { autoEdit = !autoEdit; prefs.edit().putBoolean("edit", autoEdit).apply(); say() }
+        tabs = { on ->
+            editing = on; film.setTextColor(if (on) MUTED else TEXT); edit.setTextColor(if (on) TEXT else MUTED); film.isSelected = !on; edit.isSelected = on
+            for (v in listOf(row, reviewStrip)) v.visibility = if (on) View.GONE else View.VISIBLE
+            for (v in listOf(strength, gradeStrip, always)) v.visibility = if (on) View.VISIBLE else View.GONE
+            // The first look at a photo's edits applies the best one.
+            if (on) { val f = shot; showGrades(); if (f != null && shotGrade === PLAIN && desk?.frame !== f) grade(BEST) }
+        }
         return column(
             bar(button("Close") { review.visibility = View.GONE }, reviewBusy.sized(dp(24), dp(24)), gap(), saveCopy, button("Compare") { openCompare() }, button("Share") { share() }).sized(-1, dp(48)),
-            reviewPhoto.sized(-1, 0, 1f), row.sized(-1, dp(48)), reviewStrip.sized(-1, -2), Space(this).sized(1, dp(16)),
+            reviewPhoto.sized(-1, 0, 1f), bar(film, edit, gap(), always).sized(-1, dp(48)), row.sized(-1, dp(48)), strength.sized(-1, dp(48)), reviewStrip.sized(-1, -2), gradeStrip.sized(-1, -2), Space(this).sized(1, dp(16)),
         ).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
     }
-    private fun openReview() { reviewStrip.select(shotFilm); reviewSeek.progress = Math.round(shotEv * 10) + 20; reviewStrip.hint((shot as? RawFrame)?.let { suggest(it.ev) } ?: emptyList()); review.visibility = View.VISIBLE }
+    private fun openReview() {
+        reviewStrip.select(shotFilm); reviewSeek.progress = Math.round(shotEv * 10) + 20; reviewStrip.hint((shot as? RawFrame)?.let { suggest(it.ev) } ?: emptyList(), "Suits this light")
+        tabs(shotGrade !== PLAIN); review.visibility = View.VISIBLE
+    }
+    private fun grade(g: Grade) {
+        if (g === ADD) return startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 2)
+        shotGrade = g; desk?.takeIf { it.frame === shot }?.picks?.find { it.grade === g }?.let { shotStrength = it.strength }
+        gradeStrip.select(g); shot?.let { develop(it, shotFilm, shotEv, save = false) }
+    }
+    /** Lists the grades, best first once the photo has been read. */
+    private fun showGrades() {
+        val picks = desk?.takeIf { it.frame === shot }?.picks?.map { it.grade }?.filter { it in GRADES || it in luts }; val all = picks ?: (GRADES + luts)
+        gradeStrip.fill(listOf(PLAIN) + all + ADD); gradeStrip.hint(picks?.take(3) ?: emptyList(), "Suits this photo"); gradeStrip.select(shotGrade)
+        strengthSeek.progress = Math.round(shotStrength * 100); strengthSeek.isEnabled = shotGrade !== PLAIN
+    }
     private fun share() {
         val u = print?.uri ?: return say("Save a copy first, then share it")
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
     }
 
-    /** The same photo in every look, side by side. */
+    /** The same photo in every look, or every edit, side by side. */
+    private lateinit var proofs: LinearLayout
     private fun buildCompare(): View {
-        proofs = LOOKS.map { f -> ImageView(this).apply { adjustViewBounds = true; contentDescription = "Photo on ${f.name}" } }
-        val rows = LOOKS.indices.chunked(2).map { pair -> LinearLayout(this).apply { pair.forEach { i ->
-            addView(column(proofs[i].sized(-1, -2), label(LOOKS[i].name, 14f, bold = true).apply { setPadding(0, dp(6), 0, dp(12)) }).apply {
-                setPadding(dp(4), 0, dp(4), 0); clickable { compare.visibility = View.GONE; shot?.let { reviewStrip.select(LOOKS[i]); develop(it, LOOKS[i], shotEv, save = false) } }
-            }.sized(0, -2, 1f)) } } }
+        proofs = column().apply { setPadding(dp(8), 0, dp(8), dp(16)) }
         return column(bar(button("Close") { compare.visibility = View.GONE }, gap(), label("Tap one to develop it", 14f, MUTED).apply { setPadding(0, 0, dp(16), 0) }).sized(-1, dp(48)),
-            ScrollView(this).apply { addView(column(*rows.toTypedArray()).apply { setPadding(dp(8), 0, dp(8), dp(16)) }) }.sized(-1, 0, 1f)).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+            ScrollView(this).apply { addView(proofs) }.sized(-1, 0, 1f)).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
     }
     private fun openCompare() {
-        val f = shot ?: return; val ev = shotEv; proofs.forEach { it.setImageDrawable(null) }; compare.visibility = View.VISIBLE; wait(true)
+        val f = shot ?: return; val ev = shotEv; val film = shotFilm
+        fun <T> show(all: List<T>, name: (T) -> String, pick: (T) -> Unit, proof: (T) -> IntArray) {
+            val views = all.map { ImageView(this).apply { adjustViewBounds = true; contentDescription = "Photo as ${name(it)}" } }; proofs.removeAllViews(); proofs.tag = views
+            all.indices.chunked(2).forEach { pair -> proofs.addView(LinearLayout(this).apply { (pair + listOf(-1)).take(2).forEach { i -> addView(if (i < 0) Space(context).sized(0, 1, 1f) else
+                column(views[i].sized(-1, -2), label(name(all[i]), 14f, bold = true).apply { setPadding(0, dp(6), 0, dp(12)) }).apply {
+                    setPadding(dp(4), 0, dp(4), 0); clickable { compare.visibility = View.GONE; pick(all[i]) } }.sized(0, -2, 1f)) } }) }
+            darkroom.execute {
+                all.forEachIndexed { i, x -> runCatching { upright(proof(x), f.width / Q, f.height / Q, f.rotation, 720) }.onSuccess { ui.post { if (proofs.tag === views) views[i].setImageBitmap(it) } } }
+                ui.post { wait(false) }
+            }
+        }
+        compare.visibility = View.VISIBLE; wait(true)
+        if (!editing) return show(LOOKS, { it.name }, { l -> reviewStrip.select(l); develop(f, l, ev, save = false) }) { Engine.proof(f, it, Engine.meter(f, it) * 2f.pow(ev)) }
         darkroom.execute {
-            LOOKS.forEachIndexed { i, film -> runCatching { upright(Engine.proof(f, film, Engine.meter(f, film) * 2f.pow(ev)), f.width / Q, f.height / Q, f.rotation) }
-                .onSuccess { ui.post { if (shot === f) proofs[i].setImageBitmap(it) } } }
-            ui.post { wait(false) }
+            val d = runCatching { desk(f, film, ev) }.getOrNull(); ui.post {
+                if (d == null) { wait(false); return@post }
+                val base = lazy { Engine.proof(f, film, Engine.meter(f, film) * 2f.pow(ev), d.light) }
+                show(d.picks, { "${it.grade.name} ${Math.round(it.strength * 100)}%" }, { grade(it.grade) }) { base.value.clone().also { px -> edit(d.scene, it.grade, it.strength).apply(px) } }
+            }
         }
     }
 
@@ -406,6 +503,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             list.addView(label("Like ${f.like}", 13f, MUTED))
             list.addView(label("Best for: ${f.best}\nAvoid: ${f.avoid}\nExposure: ${f.tip}", 14f).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, dp(6), 0, dp(16)) }); list.addView(rule())
         }
+        list.addView(label("Auto edit", 20f, bold = true).apply { setPadding(0, dp(32), 0, dp(4)) })
+        list.addView(label("Open a photo and tap Auto edit. It evens out bright and dark areas, then colours the photo with a lookup table (LUT) made for it. The three styles that suit it best come first. To add a LUT you've downloaded, tap Add LUT and choose a 3D .cube file made for normal photos, not log video. Hold your own LUT to remove it.", 14f, MUTED).apply { setPadding(0, 0, 0, dp(8)) })
+        GRADES.forEach { list.addView(bar(label(it.name, 15f, bold = true).sized(dp(96), -2), label(it.about, 14f, MUTED).sized(0, -2, 1f)).apply { minimumHeight = dp(40) }); list.addView(rule()) }
         list.addView(label("In the viewfinder, films marked “Suits this light” fit how bright the scene is, whether it has faces, and whether it is mostly greens and blues. The app can't tell a street from a beach, so check this guide for those. In dim light it takes several photos and merges them, so hold still.", 14f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
         return column(bar(button("Close") { guide.visibility = View.GONE }).sized(-1, dp(48)), ScrollView(this).apply { addView(list) }.sized(-1, 0, 1f))
             .apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }

@@ -176,9 +176,9 @@ object Engine {
         return meter(FloatArray(n / step) { val i = it * step * 3; .2627f * q[i] + .678f * q[i + 1] + .0593f * q[i + 2] }, f.ev, film)
     }
 
-    /** Sensor-clipped lights were really brighter than recorded. */
-    private fun unclip(r: Float, g: Float, b: Float): Float {
-        val c = ((max(r, max(g, b)) - .9f) * 10).coerceIn(0f, 1f); return 1 + 4 * c * c
+    /** Lights that filled the sensor were really brighter than recorded. In a finished picture, white is mostly just white. */
+    private fun unclip(f: Frame, r: Float, g: Float, b: Float): Float {
+        val c = ((max(r, max(g, b)) - .9f) * 10).coerceIn(0f, 1f); return 1 + (if (f is RawFrame) 4 else 1) * c * c
     }
 
     private fun blur(src: FloatArray, w: Int, h: Int, sigma: Float): FloatArray {
@@ -199,11 +199,11 @@ object Engine {
     }
 
     /** The slow, spreading processes, worked out at 1/[Q] size. */
-    private class Bath(f: Frame, film: Film, gain: Float) {
+    private class Bath(f: Frame, film: Film, gain: Float, light: FloatArray?) {
         val w = f.width / Q; val h = f.height / Q
         val stock = stock(film)
         private val px = max(f.width, f.height) / FRAME_UM / Q
-        private val exposed = Array(3) { c -> f.small.let { q -> FloatArray(w * h) { val o = it * 3; q[o + c] * unclip(q[o], q[o + 1], q[o + 2]) * gain * film.balance[c] } } }
+        private val exposed = Array(3) { c -> f.small.let { q -> FloatArray(w * h) { val o = it * 3; q[o + c] * unclip(f, q[o], q[o + 1], q[o + 2]) * gain * (light?.get(it) ?: 1f) * film.balance[c] } } }
         /** Halation: light bounced back off the film base into each layer, or null where there is none. */
         val glow = Array(3) { c ->
             if (film.halation[c] == 0f) null else {
@@ -223,8 +223,8 @@ object Engine {
     }
 
     /** Quick 1/[Q]-size version without grain, for comparing films. */
-    fun proof(f: Frame, film: Film, gain: Float): IntArray {
-        val b = Bath(f, film, gain); val x = b.x
+    fun proof(f: Frame, film: Film, gain: Float, light: FloatArray? = null): IntArray {
+        val b = Bath(f, film, gain, light); val x = b.x
         return IntArray(b.w * b.h) { if (film.bw != null) b.stock.mono(x[0][it]) else b.stock.colour(x[0][it], x[1][it], x[2][it], 0f, 0f, 0f) }
     }
 
@@ -263,10 +263,10 @@ object Engine {
         }
     }
 
-    /** Develops a frame to ARGB pixels, in sensor orientation. */
-    fun develop(f: Frame, film: Film, gain: Float, seed: Int = f.seed): IntArray {
+    /** Develops a frame to ARGB pixels, in sensor orientation. [light] can give each area more or less exposure, at 1/[Q] size. */
+    fun develop(f: Frame, film: Film, gain: Float, seed: Int = f.seed, light: FloatArray? = null): IntArray {
         val w = f.width; val h = f.height; val out = IntArray(w * h)
-        val bath = Bath(f, film, gain); val stock = bath.stock; val spent = bath.spent(); val glow = bath.glow
+        val bath = Bath(f, film, gain, light); val stock = bath.stock; val spent = bath.spent(); val glow = bath.glow
         val tiles = grain(film, FRAME_UM / max(w, h)).tiles
         val gw = bath.w; val gh = bath.h; val n = stock.layers; val hal = film.halation; val bal = film.balance; val mix = film.bw
         // Digital cameras ease off sharpening in the dark, where it would mostly sharpen noise.
@@ -275,7 +275,7 @@ object Engine {
         strips(h, 64) { y0, y1 ->
             val rgb = f.rows(y0, y1)
             if (calm != null) settle(rgb, calm, w, h, y0, y1)
-            val maps = arrayOf(glow[0], glow[1], glow[2], *spent.toTypedArray()); val tables = stock.table
+            val maps = arrayOf(glow[0], glow[1], glow[2], *spent.toTypedArray(), light); val tables = stock.table
             val line = Array(maps.size) { FloatArray(gw + 1) }
             // Each 64x64 block reads the crystal patches from its own random place, so nothing repeats.
             val at = IntArray((w / 64 + 1) * n * 3).also { a -> val r = java.util.SplittableRandom(seed * 1_000_003L + y0); for (i in a.indices) a[i] = r.nextInt() }
@@ -286,8 +286,9 @@ object Engine {
                     for (u in 0 until gw) l[u] = s[v0 * gw + u] * (1 - fy) + s[v1 * gw + u] * fy
                     l[gw] = l[gw - 1] }
                 for (px in 0 until w) {
-                    val i = ((y - y0) * w + px) * 3; val k = unclip(rgb[i], rgb[i + 1], rgb[i + 2]) * gain
+                    val i = ((y - y0) * w + px) * 3; var k = unclip(f, rgb[i], rgb[i + 1], rgb[i + 2]) * gain
                     val gx = ((px + .5f) / Q - .5f).coerceIn(0f, gw - 1f); val u = gx.toInt(); val fx = gx - u
+                    if (light != null) { val l = line[3 + n]; k *= l[u] * (1 - fx) + l[u + 1] * fx }
                     for (c in 0..2) {
                         e[c] = rgb[i + c] * k * bal[c]
                         if (hal[c] != 0f) { val l = line[c]; e[c] = (e[c] + hal[c] * (l[u] * (1 - fx) + l[u + 1] * fx)) / (1 + hal[c]) }

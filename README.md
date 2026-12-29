@@ -15,6 +15,7 @@ the phone: no account, no internet, no ads.
 - Six films and four old digital cameras, shown live in the viewfinder.
 - Suggests films for the light, and has a guide to which one suits which shot.
 - Develops a 12-megapixel photo in under a second on a Galaxy S26.
+- **Auto edit** evens out the light, then picks a colour style that suits the photo. You can add your own LUTs too.
 - Merges 4 to 8 frames in dim light, leaving out anything that moved.
 - Develops photos you already have, including uncompressed RAW (DNG) files.
 
@@ -39,6 +40,37 @@ It has only been tested on a Galaxy S26 (Exynos), so reports from other phones a
   Compressed RAW files, such as Expert RAW's, open as their preview picture.
 
 Photos are saved in `Pictures/Silverlab`.
+
+## Auto edit
+
+![Four photos on film, beside Auto edit's first choice for each](docs/edits.jpg)
+
+Open a photo and tap **Auto edit**. It works in three steps:
+
+1. **Light.** Bright skies are held back and dark areas opened before the film sees the light, like dodging and burning
+   a print in a darkroom.
+2. **Colour.** It builds a colour lookup table (LUT) for that one photo, with the levels and colour strength it needs.
+3. **Style.** It tries all ten styles on the photo and ranks them. A style gains points for suiting the scene and for
+   separating its colours. It loses points for crushing shadows, blowing out highlights or shifting skin tones.
+
+The best three are marked "Suits this photo". Change the strength, tap **Compare** to see them all, or pick **None** to
+go back. Tap **New photos** to have every new shot edited automatically.
+
+| Style | Look |
+|---|---|
+| Clean | Clear and natural, just better light |
+| Cinema | Teal shadows, warm skin and lights |
+| Golden | Warm evening glow |
+| Moody | Dark, muted greens, quiet colour |
+| Airy | Bright, soft and light |
+| Alpine | Deep skies, crisp whites |
+| Neon | Magenta and cyan city nights |
+| Vintage | Faded print, soft warm whites |
+| Silver | Hard contrast, drained colour |
+| Noir | Black and white with deep skies |
+
+**Add LUT** takes any 3D `.cube` file made for normal photos. LUTs made for log video will look wrong. Hold one of your
+LUTs to remove it. [Fresh LUTs](https://freshluts.com) has many free ones, with a free account.
 
 ## The looks
 
@@ -101,6 +133,7 @@ If you share your own version, use your own key and change `applicationId` in `b
 | File | What's in it |
 |---|---|
 | `Films.kt` | Every film and digicam, and the guide. **Start here to change a look.** |
+| `Grade.kt` | Auto edit: the styles, the ranking and reading LUT files |
 | `Engine.kt` | The film and digicam simulation. Plain Kotlin, so it runs and tests without a phone |
 | `Preview.kt` | The same colours as a live viewfinder effect |
 | `Merge.kt` | Lines up and merges dim-light bursts |
@@ -115,7 +148,8 @@ picker, viewfinder, Compare and guide pick it up from there, and the tests check
 - Frames in a burst are lined up to the nearest two pixels, which softens the finest detail slightly.
 - With RAW saving on, the RAW file from a burst holds its first frame, not the merged one.
 - Suggestions don't recognise places or objects, only light, faces and colour. They cover the films, not the digicams.
-- The viewfinder shows colour and contrast. Grain, glow and edge effects appear in the photo.
+- Auto edit ranks styles with rules tuned by eye on about 20 photos, so treat its choice as a suggestion.
+- The viewfinder shows colour and contrast. Grain, glow, edge effects and Auto edit appear in the photo.
 - Lens shading correction is assumed to be applied by the phone.
 
 ## Credits and licence
@@ -123,7 +157,11 @@ picker, viewfinder, Compare and guide pick it up from there, and the tests check
 The code is under the [MIT licence](LICENSE), so you can use, change and share it, including commercially.
 
 The example photos, and the ones the digicams were fitted to, are public domain (CC0) files shared by contributors to
-[raw.pixls.us](https://raw.pixls.us).
+[raw.pixls.us](https://raw.pixls.us), plus a CC0
+[flower photo](https://commons.wikimedia.org/wiki/File:Garden_cosmos,_Charlton_MA_2026-07-13.jpg) from Wikimedia Commons.
+
+Five of the edit styles started from [Remotion's LUT recipes](https://github.com/remotion-dev/remotion/tree/main/packages/luts)
+by Jonny Burger, also MIT ([notice](src/main/assets/NOTICE.txt)).
 
 This project is not affiliated with or endorsed by Kodak, Fujifilm, CineStill, Canon or Olympus. Their names are only
 used to say what each look resembles.
