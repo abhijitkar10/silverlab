@@ -20,13 +20,13 @@ import java.util.Collections
 import java.io.OutputStream
 import kotlin.math.*
 
-class Lens(val id: String, val physical: String?, val label: String, val info: CC) {
+class Lens(val id: String, val physical: String?, val label: String, val info: CC, val zoom: Float = 1f) {
     val front get() = info[CC.LENS_FACING] == CC.LENS_FACING_FRONT
     val size get() = info[CC.SCALER_STREAM_CONFIGURATION_MAP]!!.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width * it.height }
     val longEdge get() = max(size.width, size.height)
 }
 
-/** Camera2 wrapper: preview plus RAW photos, single or in a burst. Callbacks arrive on the camera thread. */
+/** Camera2 wrapper: preview plus RAW photos, single or in a burst, or preview plus video. Callbacks arrive on the camera thread. */
 class Camera(
     context: Context,
     /** Scene brightness and number of faces, a few times a second. */
@@ -42,6 +42,9 @@ class Camera(
     private var reader: ImageReader? = null
     private var preview: Surface? = null
     private var lens: Lens? = null
+    private lateinit var info: CC
+    private var video: Surface? = null; private var fps = 30
+    private var rolling = false; private var holdWhite = false
     private var focus: MeteringRectangle? = null
     private var image: Image? = null
     private var result: TotalCaptureResult? = null
@@ -67,7 +70,7 @@ class Camera(
             val exact = c.reach() / main; val whole = exact.roundToInt()
             val zoom = if (abs(exact - whole) < .06f * whole) whole.toFloat() else (exact * 10).roundToInt() / 10f
             val label = (if (zoom == zoom.toInt().toFloat()) "${zoom.toInt()}" else "$zoom") + "x"
-            if (found.none { it.label == label }) found += Lens(id, physical, label, c)
+            if (found.none { it.label == label }) found += Lens(id, physical, label, c, zoom)
         }
         val all = manager.cameraIdList.associateWith { manager.getCameraCharacteristics(it) }
         all.forEach { (id, c) -> add(id, null, c) }
@@ -75,15 +78,18 @@ class Camera(
         found.sortedBy { it.front }
     }
 
+    /** Opens [l] for photos, or to fill [film] with [rate] frames a second. Video zooms the whole camera, which picks its own lens, so it can change while recording. */
     @SuppressLint("MissingPermission")
-    fun open(l: Lens, texture: SurfaceTexture) = handler.post {
-        shut(); lens = l; focus = null
+    fun open(l: Lens, texture: SurfaceTexture, film: Surface? = null, rate: Int = 30) = handler.post {
+        fps = rate
+        if (film != null && film === video && session != null && l.id == lens?.id) { lens = l; focus = null; return@post repeat() }
+        shut(); lens = l; focus = null; video = film; info = if (film == null) l.info else manager.getCameraCharacteristics(l.id)
         val mine = ++generation
         texture.setDefaultBufferSize(1440, 1080)
         val size = l.size
         val out = Surface(texture); preview = out
-        val r = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 4); reader = r
-        r.setOnImageAvailableListener({ source ->
+        val r = if (film != null) null else ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 4); reader = r
+        r?.setOnImageAvailableListener({ source ->
             val img = source.acquireNextImage()
             if (img != null && waiting <= 0) img.close() else if (img != null) { waiting--; if (image == null) image = img else { burst += pixels(img); img.close() }; finish() }
         }, handler)
@@ -92,15 +98,17 @@ class Camera(
                 override fun onOpened(d: CameraDevice) {
                     if (mine != generation) return d.close()
                     device = d
-                    val outs = listOf(out, r.surface).map { s -> OutputConfiguration(s).apply { l.physical?.let(::setPhysicalCameraId) } }
+                    val outs = if (r != null) listOf(out, r.surface).map { s -> OutputConfiguration(s).apply { l.physical?.let(::setPhysicalCameraId) } }
+                        // Video frames need the recorder's clock, and mustn't be mirrored like the front camera's viewfinder.
+                        else listOf(OutputConfiguration(out), OutputConfiguration(film!!).apply { timestampBase = OutputConfiguration.TIMESTAMP_BASE_MONOTONIC; mirrorMode = OutputConfiguration.MIRROR_MODE_NONE })
                     d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, { handler.post(it) },
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(s: CameraCaptureSession) { if (mine == generation) { session = s; repeat() } }
-                            override fun onConfigureFailed(s: CameraCaptureSession) = onError("The ${l.label} lens won't share RAW photos")
+                            override fun onConfigureFailed(s: CameraCaptureSession) = onError(if (r != null) "The ${l.label} lens won't share RAW photos" else "The ${l.label} lens won't record video")
                         }))
                 }
-                override fun onDisconnected(d: CameraDevice) = d.close()
-                override fun onError(d: CameraDevice, code: Int) { d.close(); onError("Camera error $code") }
+                override fun onDisconnected(d: CameraDevice) { d.close(); if (mine == generation) onError("Another app took the camera") }
+                override fun onError(d: CameraDevice, code: Int) { d.close(); if (mine == generation) onError("Camera error $code") }
             }, handler)
         } catch (e: Exception) { onError(e.message ?: "Camera unavailable") }
     }
@@ -110,23 +118,30 @@ class Camera(
     private fun shut() {
         generation++; waiting = 0; burst.clear(); handler.removeCallbacks(unfocus); handler.removeCallbacks(giveUp)
         session = null; device?.close(); device = null; image?.close(); image = null; result = null
-        reader?.close(); reader = null; preview?.release(); preview = null
+        reader?.close(); reader = null; preview?.release(); preview = null; video = null; rolling = false
     }
 
     private fun request(template: Int, target: Surface) = device!!.createCaptureRequest(template).apply {
-        addTarget(target)
-        val info = lens!!.info
+        addTarget(target); video?.let(::addTarget)
         // Slightly under-expose: film rolls off highlights, but only if the sensor kept them.
         info[CC.CONTROL_AE_COMPENSATION_STEP]?.toFloat()?.takeIf { it > 0 }?.let { set(CR.CONTROL_AE_EXPOSURE_COMPENSATION, (-.7f / it).roundToInt()) }
-        // Let the shutter run as long as the camera allows in the dark.
-        info[CC.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]?.filter { it.upper == 30 }?.minByOrNull { it.lower }?.let { set(CR.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        // Let the shutter run as long as the camera allows in the dark. Video keeps a steady pace, or the nearest this phone has.
+        info[CC.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]?.let { all -> if (video != null) all.minByOrNull { abs(it.upper - fps) + abs(it.lower - fps) } else all.filter { it.upper == 30 }.minByOrNull { it.lower } }?.let { set(CR.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        // The looks add their own sharpening.
+        if (info[CC.EDGE_AVAILABLE_EDGE_MODES]?.contains(CR.EDGE_MODE_OFF) == true) set(CR.EDGE_MODE, CR.EDGE_MODE_OFF)
+        if (video != null) {
+            info[CC.CONTROL_ZOOM_RATIO_RANGE]?.let { set(CR.CONTROL_ZOOM_RATIO, it.clamp(lens!!.zoom)) }
+            set(CR.CONTROL_VIDEO_STABILIZATION_MODE, CR.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            if (info[CC.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION]?.contains(CR.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) set(CR.LENS_OPTICAL_STABILIZATION_MODE, CR.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            if (rolling && holdWhite && info[CC.CONTROL_AWB_LOCK_AVAILABLE] == true) set(CR.CONTROL_AWB_LOCK, true)
+        }
         // A plain sRGB curve makes the preview invertible back to scene light for the film shader.
         if (info[CC.TONEMAP_AVAILABLE_TONE_MAP_MODES]?.contains(CR.TONEMAP_MODE_PRESET_CURVE) == true) {
             set(CR.TONEMAP_MODE, CR.TONEMAP_MODE_PRESET_CURVE); set(CR.TONEMAP_PRESET_CURVE, CR.TONEMAP_PRESET_CURVE_SRGB)
         }
         if (info[CC.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES]?.contains(CR.STATISTICS_FACE_DETECT_MODE_SIMPLE) == true) set(CR.STATISTICS_FACE_DETECT_MODE, CR.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         val f = focus
-        set(CR.CONTROL_AF_MODE, if (f == null) CR.CONTROL_AF_MODE_CONTINUOUS_PICTURE else CR.CONTROL_AF_MODE_AUTO)
+        set(CR.CONTROL_AF_MODE, if (f == null) (if (video != null) CR.CONTROL_AF_MODE_CONTINUOUS_VIDEO else CR.CONTROL_AF_MODE_CONTINUOUS_PICTURE) else CR.CONTROL_AF_MODE_AUTO)
         if (f != null) {
             if ((info[CC.CONTROL_MAX_REGIONS_AF] ?: 0) > 0) set(CR.CONTROL_AF_REGIONS, arrayOf(f))
             if ((info[CC.CONTROL_MAX_REGIONS_AE] ?: 0) > 0) set(CR.CONTROL_AE_REGIONS, arrayOf(f))
@@ -137,22 +152,25 @@ class Camera(
 
     private var frames = 0
     private fun repeat() = attempt {
-        session?.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, preview!!).build(), object : CameraCaptureSession.CaptureCallback() {
+        session?.setRepeatingRequest(request(if (video != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW, preview!!).build(), object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: CR, r: TotalCaptureResult) { if (frames++ % 10 == 0) onLight(light(r), r[Res.STATISTICS_FACES]?.size ?: 0) }
         }, handler)
     }
 
-    /** Tap to focus and meter for five seconds. [x], [y] are 0..1 in the upright viewfinder. */
+    /** Holds a tapped focus, and white balance too if [white], until recording ends. */
+    fun roll(on: Boolean, white: Boolean) = handler.post { if (video == null) return@post; rolling = on; holdWhite = white; handler.removeCallbacks(unfocus); if (!on) focus = null; repeat() }
+
+    /** Tap to focus and meter, for five seconds or the rest of the recording. [x], [y] are 0..1 in the upright viewfinder. */
     fun focusAt(x: Float, y: Float) = handler.post {
         val l = lens ?: return@post; val s = session ?: return@post
-        val a = l.info[CC.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: return@post
+        val a = info[CC.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: return@post
         val sx = y; val sy = if (l.front) x else 1 - x
         val half = a.width() / 16
         val cx = (sx * a.width()).toInt().coerceIn(half, a.width() - half); val cy = (sy * a.height()).toInt().coerceIn(half, a.height() - half)
         focus = MeteringRectangle(Rect(cx - half, cy - half, cx + half, cy + half), 1000)
         repeat()
-        attempt { s.capture(request(CameraDevice.TEMPLATE_PREVIEW, preview!!).apply { set(CR.CONTROL_AF_TRIGGER, CR.CONTROL_AF_TRIGGER_START) }.build(), null, handler) }
-        handler.removeCallbacks(unfocus); handler.postDelayed(unfocus, 5000)
+        attempt { s.capture(request(if (video != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW, preview!!).apply { set(CR.CONTROL_AF_TRIGGER, CR.CONTROL_AF_TRIGGER_START) }.build(), null, handler) }
+        handler.removeCallbacks(unfocus); if (!rolling) handler.postDelayed(unfocus, 5000)
     }
 
     /** Takes [frames] photos in a row. [deviceTurn] is how far the phone is rotated clockwise; [raw] opens a file for the DNG, or null to skip it. */

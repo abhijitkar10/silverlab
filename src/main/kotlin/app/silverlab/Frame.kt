@@ -14,7 +14,7 @@ fun brightness(aperture: Double, seconds: Double, iso: Double) = log2(aperture *
 /** A scene to develop, as linear Rec.2020 light where 1 is the brightest the camera could record. */
 abstract class Frame(val width: Int, val height: Int, val ev: Float, val rotation: Int) {
     /** Picks the grain. Fixed per photo, so changing film or exposure doesn't reshuffle it. */
-    val seed = System.nanoTime().toInt()
+    open val seed = System.nanoTime().toInt()
     /** Camera details to keep with the photo, by Exif name. */
     var exif: Map<String, String> = emptyMap()
     /** Exposure for frames that shouldn't be metered. */
@@ -35,6 +35,29 @@ abstract class Frame(val width: Int, val height: Int, val ev: Float, val rotatio
         }
         return out
     }
+}
+
+/** [f] shrunk to [Film.width] and blurred by [Film.soft], as light reaches small film or a small sensor. */
+class SoftFrame(f: Frame, film: Film, scale: Float = min(1f, film.width.toFloat() / max(f.width, f.height))) :
+    Frame((f.width * scale).roundToInt(), (f.height * scale).roundToInt(), f.ev, f.rotation) {
+    override val seed = f.seed
+    private val planes = run {
+        val big = max(f.width, f.height) >= 2000            // big frames have detail to spare, so their quarter-size copy will do
+        val src = if (big) f.small else f.rows(0, f.height); val sw = if (big) f.width / Q else f.width; val sh = if (big) f.height / Q else f.height
+        Array(3) { c ->
+            val out = FloatArray(width * height)
+            strips(height, 32) { y0, y1 -> for (y in y0 until y1) {
+                val v = ((y + .5f) * sh / height - .5f).coerceIn(0f, sh - 1f); val a = v.toInt(); val b = min(a + 1, sh - 1); val fy = v - a
+                for (x in 0 until width) {
+                    val u = ((x + .5f) * sw / width - .5f).coerceIn(0f, sw - 1f); val l = u.toInt(); val r = min(l + 1, sw - 1); val fx = u - l
+                    fun at(row: Int) = src[(row * sw + l) * 3 + c] * (1 - fx) + src[(row * sw + r) * 3 + c] * fx
+                    out[y * width + x] = at(a) * (1 - fy) + at(b) * fy
+                }
+            } }
+            Engine.blur(out, width, height, max(.3f, film.soft / 2.56f * max(width, height) / 720))      // an edge spreads over 2.56 sigma
+        }
+    }
+    override fun rows(y0: Int, y1: Int) = FloatArray((y1 - y0) * width * 3) { planes[it % 3][y0 * width + it / 3] }
 }
 
 /** An ordinary finished picture. The phone already added contrast, so some is taken back out first. */

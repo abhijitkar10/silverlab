@@ -68,9 +68,8 @@ class EngineTest {
     }
 
     @Test fun grainStrengthMatchesTheRating() {
-        val um = 36000f / 4080
-        for (film in FILMS) {
-            val s = Engine.stock(film); val tiles = Engine.Grain(film, um).tiles
+        for (film in FILMS + REEL) {
+            val um = film.frameUm / min(4080, film.width); val s = Engine.stock(film); val tiles = Engine.Grain(film, um).tiles
             tiles.forEach { assertEquals(1f, Engine.Grain.aperture(it, um), .01f) }
             for (c in 0 until s.layers) {
                 // Find the exposure where this layer sits 1 above clear film, then measure through the aperture.
@@ -91,6 +90,35 @@ class EngineTest {
         // Nothing repeats: a patch must not match the one a tile further along.
         val m = street.average(); val again = (0 until 3000).sumOf { (street[it] - m) * (street[it + 512] - m) } / 3000 / street.sd().pow(2)
         assertTrue("repeat $again", abs(again) < .1)
+    }
+
+    /** Across the edge of a dark and a bright half, how far it takes to get from a tenth to nine tenths of the way, in 720ths of the long edge. */
+    private fun spread(v: List<Double>, long: Int): Double { val a = v.take(v.size / 8).average(); val b = v.takeLast(v.size / 8).average()
+        fun at(k: Double) = v.indices.first { (v[it] - a) / (b - a) > k }.let { it - ((v[it] - a) / (b - a) - k) / ((v[it] - v[it - 1]) / (b - a)) }
+        return (at(.9) - at(.1)) * 720 / long }
+
+    @Test fun camcordersSmearAlongTheLines() {
+        // Held upright, the sensor is on its side: lines run down its columns, and the edge must smear that way.
+        val red = floatArrayOf(.15f, .05f, .04f); val blue = floatArrayOf(.20f, .50f, .60f)
+        val f = frame(2880, 2160) { _, y, c -> if (y < 1080) red[c] else blue[c] }
+        val edges = CAMCORDERS.associateWith { film ->
+            val s = Engine.fit(f, film); val o = Engine.develop(s, film, 1f); assertEquals(film.width, s.width); assertEquals(s.width * s.height, o.size)
+            // Upright, x runs from the sensor's last row to its first.
+            fun line(v: (Int) -> Double) = (0 until s.height).map { x -> (0 until s.width).sumOf { v(o[(s.height - 1 - x) * s.width + it]) } / s.width }
+            spread(line { .299 * r(it) + .587 * g(it) + .114 * b(it) }, s.width) to spread(line { (r(it) - b(it)).toDouble() }, s.width) }
+        println(edges.map { (k, v) -> "${k.name}: brightness %.1f, colour %.1f".format(v.first, v.second) })
+        for ((film, e) in edges) film.digital?.tape?.let { assertEquals(film.name, it.smear.toDouble(), e.second, it.smear * .25 + 1) }
+        assertTrue(edges[TAPE]!!.second < edges[FAMILY]!!.second && edges[FAMILY]!!.second < edges[FUZZY]!!.second)
+        assertTrue("small film is softer than 35mm", edges[REEL]!!.first > 3)
+    }
+
+    @Test fun tapeNoiseIsStreakyAndSmallFilmIsGrainy() {
+        val f = frame(4080, 1024) { _, _, _ -> .18f }.let { RawFrame(it.data, it.width, it.height, it.cfa, it.black, it.white, it.gains, it.matrix, it.ev, 0) }
+        fun noise(film: Film): Triple<Double, Double, Double> { val s = Engine.fit(f, film); val v = Engine.develop(s, film, 1f).map { g(it).toDouble() }; val m = v.average()
+            fun alike(step: Int) = (0 until v.size - step).sumOf { (v[it] - m) * (v[it + step] - m) } / v.size / v.sd().pow(2)
+            return Triple(v.sd(), alike(4), alike(4 * s.width)).also { println("${film.name}: noise %.1f, alike 4 along %.2f, 4 down %.2f".format(it.first, it.second, it.third)) } }
+        for (film in CAMCORDERS - REEL) noise(film).let { (sd, along, down) -> assertTrue(film.name, sd in .5..6.0 && along > down + .1) }
+        assertTrue(noise(REEL).first in 3.0..6.0)          // as measured in scans of Super 8 film
     }
 
     @Test fun edgesAreCrisperButFlatAreasAreNot() {
