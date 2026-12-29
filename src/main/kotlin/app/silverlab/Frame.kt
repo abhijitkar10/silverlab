@@ -184,7 +184,7 @@ class RawFrame(
 
         private val D65_TO_D50 = floatArrayOf(1.0479f, .0229f, -.0502f, .0296f, .9905f, -.0171f, -.0092f, .0151f, .7517f)
 
-        private fun times(a: FloatArray, b: FloatArray) = FloatArray(9) { a[it / 3 * 3] * b[it % 3] + a[it / 3 * 3 + 1] * b[it % 3 + 3] + a[it / 3 * 3 + 2] * b[it % 3 + 6] }
+        internal fun times(a: FloatArray, b: FloatArray) = FloatArray(9) { a[it / 3 * 3] * b[it % 3] + a[it / 3 * 3 + 1] * b[it % 3 + 3] + a[it / 3 * 3 + 2] * b[it % 3 + 6] }
         private fun inverse(m: FloatArray): FloatArray {
             fun minor(r: Int, c: Int) = m[(r + 1) % 3 * 3 + (c + 1) % 3] * m[(r + 2) % 3 * 3 + (c + 2) % 3] - m[(r + 1) % 3 * 3 + (c + 2) % 3] * m[(r + 2) % 3 * 3 + (c + 1) % 3]
             val det = (0..2).sumOf { (m[it] * minor(0, it)).toDouble() }.toFloat()
@@ -211,6 +211,22 @@ class RawFrame(
                 val day0 = fwd; fwd = FloatArray(9) { day0[it] * t + warmForward[it] * (1 - t) }
             }
             return times(XYZ_D50_TO_REC2020, fwd)
+        }
+
+        /** A frame with our own white balance, judged from the picture itself. */
+        fun balanced(data: ShortArray, width: Int, height: Int, cfa: Int, black: FloatArray, white: Float, eye: Eye, ev: Float, rotation: Int): RawFrame {
+            val n = White.estimate(grid(data, width, height, cfa, black, white), ev, eye)
+            return RawFrame(data, width, height, cfa, black, white, gains(n.toList()), eye.matrix(n), ev, rotation)
+        }
+        /** A 48 x 36 picture in the camera's own RGB, for judging its light. */
+        internal fun grid(data: ShortArray, width: Int, height: Int, cfa: Int, black: FloatArray, white: Float): FloatArray {
+            val out = FloatArray(48 * 36 * 3); val bw = width / 96; val bh = height / 72; val mosaic = MOSAIC[cfa]; val skip = max(1, bw / 10)
+            for (i in 0 until 48 * 36) { var n = 0
+                for (y in 0 until bh step skip) for (x in 0 until bw step skip) { n++; val at = ((i / 48 * bh + y) * width + i % 48 * bw + x) * 2
+                    for (s in 0..3) out[i * 3 + mosaic[s]] += ((data[at + s / 2 * width + s % 2].toInt() and 0xffff) - black[s]) / (white - black[s]) / (if (mosaic[s] == 1) 2 else 1) }
+                for (c in 0..2) out[i * 3 + c] /= n
+            }
+            return out
         }
 
         /** Gains from the neutral point, scaled so the strongest channel keeps gain 1 and clipped lights stay white. */

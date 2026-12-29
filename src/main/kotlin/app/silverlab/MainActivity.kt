@@ -2,6 +2,7 @@ package app.silverlab
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,13 +13,13 @@ import android.net.Uri
 import android.os.*
 import android.provider.MediaStore.MediaColumns as MC
 import android.provider.MediaStore.Images.Media as Photos
-import android.provider.MediaStore.Video.Media as Videos
 import android.util.Log
 import android.view.*
 import android.widget.*
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -36,8 +37,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private val ui = Handler(Looper.getMainLooper())
     private val darkroom = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val preview = Preview()
-    private val recorder by lazy { Recorder(this) }
+    private val live by lazy { Live(this, { camera.expose(it) }, { n -> ui.post { natural = n } }) }
     private lateinit var camera: Camera
     private lateinit var finder: TextureView
     private lateinit var thumb: ImageView
@@ -50,6 +50,17 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var thumbBox: View
     private lateinit var player: View
     private lateinit var tape: VideoView
+    private lateinit var frame: ImageView
+    private lateinit var redo: View
+    private lateinit var redoText: TextView
+    private lateinit var redoButton: TextView
+    private lateinit var clipStrip: Strip
+    private lateinit var clipSeek: SeekBar
+    private lateinit var room: TextView
+    private lateinit var openButton: View
+    private lateinit var settingsButton: View
+    private lateinit var settings: FrameLayout
+    private lateinit var costs: FrameLayout
     private lateinit var guide: View
     private lateinit var review: View
     private lateinit var compare: View
@@ -64,17 +75,20 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private var film = PORTRAIT
     private var ev = 0f
     private var light = 8f
-    private var gain = 1f
     private var lens = 0
     private var turn = 0
     private var pending = 0
     private var saveRaw = false
-    private var sound = true
     private var video = false
     private var rolling = 0L                        // when recording started, or 0
-    private var clip: Uri? = null                   // the last thing made, if it was a video
-    private var recipe: Look.Recipe? = null
+    private var clip: Uri? = null                   // the finished clip being shown, or last made
+    private var reel: Negative? = null              // its negative, if there still is one
+    private var filmed = false                      // whether the last thing made was a video
+    private var notice: String? = null              // what to warn about while recording
+    private val slow = HashSet<String>()            // lenses that turned out not to stream RAW
+    private val states = ArrayList<Pair<Negative, TextView>>()
     private var natural = false
+    private var covered = false; private var resting = false
     private var timer = 0
     private var left = 0
     @Volatile private var longEdge = 4080
@@ -91,63 +105,57 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         film = LOOKS.find { it.name == prefs.getString("film", null) } ?: PORTRAIT
-        saveRaw = prefs.getBoolean("raw", false); sound = prefs.getBoolean("sound", true)
+        saveRaw = prefs.getBoolean("raw", false)
         camera = Camera(this,
             onLight = { v, faces -> ui.post {
-                light = v; val s = suggest(v, faces, natural)
+                light = v; live.light = v; val s = suggest(v, faces, natural)
                 if (s == lately) shootStrip.hint(s) else lately = s         // wait for two in a row, so it doesn't flicker
             } },
             onShot = { first, rest -> ui.post { ready(); received(first, rest) } },
+            live = live,
+            onRefused = { l -> ui.post { slow += l.label; lighter(l); start() } },
             onError = { ui.post { cut(); ready(); say(it) } })
         build()
         if (state == null) shared(intent)
         object : OrientationEventListener(this) {
-            override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) turn = (o + 45) / 90 % 4 * 90 }
+            override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) { turn = (o + 45) / 90 % 4 * 90; live.turn = turn } }
         }.enable()
         if (!allowed()) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
-        ui.post(object : Runnable { override fun run() { meter(); ui.postDelayed(this, 250) } })
+        // Clips that were cut short, by a crash or an empty battery, never got marked for developing.
+        if (state == null && rolling == 0L) Darkroom.negatives(this).filter { it["seconds"] == null && it["todo"] == null && it["failed"] == null }.let { if (it.isNotEmpty()) say("Found a clip that was cut short. Saving what there is."); it.forEach { n -> n.set("todo" to "1") } }
+        reel = Darkroom.negatives(this).firstOrNull()?.also { n -> filmed = true; clip = n["clip"]?.let(Uri::parse); picture(n) }
+        ui.post(object : Runnable { override fun run() { status(); ui.postDelayed(this, 1000) } })
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); shared(intent) }
     private fun shared(i: Intent) { if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let(::load) }
 
     private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     override fun onRequestPermissionsResult(code: Int, p: Array<String>, r: IntArray) {
-        if (code == 2) { if (p.isNotEmpty()) record(); return }         // with or without the microphone
+        if (code == 2) { if (p.isNotEmpty()) record(); return }         // with or without them
         if (allowed()) start() else say("Silverlab needs the camera. Allow it in Settings, Apps, Silverlab.")
     }
-    override fun onResume() { super.onResume(); start() }
+    override fun onResume() { super.onResume(); start(); Darkroom.onDone = ::developed; Darkroom.go(this) }
     override fun onPause() { super.onPause(); cancelTimer(); cut(); camera.close() }
-    override fun onDestroy() { super.onDestroy(); ui.removeCallbacksAndMessages(null) }
-    override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) = start()
+    override fun onDestroy() { super.onDestroy(); Darkroom.onDone = null; ui.removeCallbacksAndMessages(null) }
+    override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { live.show(t); start() }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) {}
-    override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { camera.close(); return true }
-    override fun onSurfaceTextureUpdated(t: SurfaceTexture) = look()
+    override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean { camera.close(); live.hide(t); return false }
+    override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
 
     private fun start() {
-        val t = finder.surfaceTexture ?: return
-        if (!allowed()) return
+        if (!finder.isAvailable || !allowed() || resting) return
         val all = camera.lenses
         if (all.isEmpty()) return say("This phone doesn't share RAW photos with apps")
         ready(); lens %= all.size; lensButton.text = all[lens].label
-        longEdge = all[lens].longEdge; val l = all[lens]
-        if (!video) camera.open(l, t) else recorder.open { s -> ui.post { if (!video) return@post
-            if (s == null) { mode(false); say("This phone can't record these looks") } else camera.open(l, t, s, fps()) } }
+        longEdge = all[lens].longEdge; val l = all[lens]; val video = video; val rate = if (video) fps() else 30; val h = if (video) quality.height else 720; live.turn = turn
+        val late = !l.keeps(if (video) rate else 15); val phone = video && prefs.getBoolean("lighter", false) || l.label in slow || late
+        if (late && slow.add("${l.label} $rate")) lighter(l)
+        live.open(l.turn, l.front, h * 4 / 3, h, if (phone) l.processed(h) else null) { s -> camera.open(l, rate, video, s) }
     }
-    /** Film runs at 24 frames a second, and electronic cameras at 30. */
-    private fun fps() = if (film.digital == null) 24 else 30
-
-    /** Meters the viewfinder with the same rule as the final photo, so what you see is what you get. */
-    private fun meter() {
-        if (!finder.isAvailable || review.isShown || player.isShown) return
-        val b = finder.getBitmap(48, 64) ?: return
-        val px = IntArray(48 * 64); b.getPixels(px, 0, 48, 0, 0, 48, 64); b.recycle()
-        natural = natural(px)
-        fun lin(v: Int) = ((v / 255f + .055f) / 1.055f).pow(2.4f)
-        val target = Engine.meter(FloatArray(px.size) { val c = px[it]
-            .2126f * lin(c shr 16 and 255) + .7152f * lin(c shr 8 and 255) + .0722f * lin(c and 255) }, light, film)
-        gain += (target - gain) * .5f; recorder.gain = gain * 2f.pow(ev)
-    }
-    private fun look() { recipe?.let { finder.setRenderEffect(preview.effect(it, gain * 2f.pow(ev), finder.width, finder.height, turn)) } }
+    private fun lighter(l: Lens) = say("The ${l.label} lens can't keep up in RAW, so it uses the phone's own processing")
+    private val quality get() = (Quality.entries.find { it.name == prefs.getString("quality", null) } ?: Quality.STANDARD).let { q -> Quality.entries.lastOrNull { it <= q && Live.fits(it) } ?: q }
+    /** Film runs at 24 frames a second, and electronic cameras at 30, unless the settings say otherwise. */
+    private fun fps() = prefs.getInt("fps", 0).let { if (it > 0) it else if (film.digital == null) 24 else 30 }
 
     private val tick = object : Runnable { override fun run() {
         if (left == 0) return expose()
@@ -167,39 +175,63 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         finder.animate().alpha(.3f).setDuration(60).withEndAction { finder.animate().alpha(1f).duration = 120 }
         camera.shoot(turn, frames, if (saveRaw) ({ create("dng", "image/x-adobe-dng")?.let { contentResolver.openOutputStream(it) } }) else null)
     }
-    private fun ready() { shutter.isEnabled = true; if (rolling == 0L) hold.visibility = View.GONE }
+    private fun ready() { shutter.isEnabled = true; if (rolling == 0L) hold.visibility = View.GONE; rest() }
+    /** Turns the camera off while another screen covers the viewfinder, once any photo is in, to save battery and heat. */
+    private fun rest() { val off = covered && shutter.isEnabled; if (off != resting) { resting = off; if (off) camera.close() else start() } }
 
-    /** Starts a clip. The first time, this asks for the microphone, and records without sound if refused. */
+    /** Bytes a second that video takes: measured on this phone once there's a clip to go by. */
+    private fun rate(q: Quality) = prefs.getLong("bytes_${q.name}_${prefs.getBoolean("lighter", false)}", 0).let { if (it > 0) it + q.finished / 8 + 200_000 else q.rate }
+    private fun strain() = Darkroom.heat(this).let { (now, soon) -> Strain(StatFs(Darkroom.folder(this).path).availableBytes, getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY), Darkroom.charging(this), now, soon) }
+
+    /** Starts a clip. The first time, this asks for the microphone and to show progress in notifications, and carries on if refused. */
     private fun record() {
-        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (sound && !mic && !prefs.getBoolean("asked", false)) { prefs.edit().putBoolean("asked", true).apply(); return requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2) }
-        if (Recorder.room() < 5_000_000) return say("Not enough storage left to record")
-        val uri = create("mp4", "video/mp4"); val file = uri?.let { runCatching { contentResolver.openFileDescriptor(it, "rw") }.getOrNull() } ?: return say("Couldn't start a video. Is storage full?")
+        fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+        val sound = prefs.getBoolean("sound", true); val mic = has(Manifest.permission.RECORD_AUDIO)
+        val ask = listOfNotNull(Manifest.permission.RECORD_AUDIO.takeIf { sound }, Manifest.permission.POST_NOTIFICATIONS).filter { !has(it) && !prefs.getBoolean("asked $it", false) }
+        if (ask.isNotEmpty()) { prefs.edit().apply { ask.forEach { putBoolean("asked $it", true) } }.apply(); return requestPermissions(ask.toTypedArray(), 2) }
+        strain().stop()?.let { return say("Can't record: $it") }
         if (sound && !mic) say("No sound: the microphone isn't allowed. Change it in Settings, Apps, Silverlab.")
-        rolling = SystemClock.elapsedRealtime(); val rate = if (film.digital?.tape != null) 32000 else 48000      // tape had a 32 kHz setting
-        camera.roll(true, white = film.digital == null); recorder.gain = gain * 2f.pow(ev)
-        val held = if (camera.lenses[lens].front) (360 - turn) % 360 else turn            // the front camera sees the phone from the other side
-        recorder.start(file, held, fps(), if (sound && mic) rate else null) { good, full ->
-            if (good) contentResolver.update(uri, ContentValues().apply { put(MC.IS_PENDING, 0) }, null, null) else contentResolver.delete(uri, null, null)
-            val small = if (good) runCatching { contentResolver.loadThumbnail(uri, android.util.Size(320, 320), null) }.getOrNull() else null
+        val l = camera.lenses[lens]; val q = quality; val n = Negative.at(Darkroom.folder(this), "SL_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()))
+        n.set("film" to film.name, "ev" to ev, "rotation" to Camera.upright(l, turn), "quality" to q.name, "taken" to System.currentTimeMillis())
+        rolling = SystemClock.elapsedRealtime(); Darkroom.rolling = true; notice = null; camera.roll(true, white = film.digital == null)
+        live.start(n, fps(), q.bits, sound && mic, l.realtime) { good ->
+            if (good) { n.set("todo" to "1", "order" to n.name); val s = n["seconds"]!!.toFloat(); if (s > 5) prefs.edit().putLong("bytes_${q.name}_${prefs.getBoolean("lighter", false)}", (n["bytes"]!!.toLong() / s).toLong()).apply() }
             ui.post {
-                rolling = 0; camera.roll(false, white = false); dress(); hold.visibility = View.GONE
-                if (good) { clip = uri; thumb.setImageBitmap(small) } else say("Nothing was recorded")
-                if (good && full) say("Stopped recording: storage is full, or the clip reached 4 GB")
+                rolling = 0; Darkroom.rolling = false; camera.roll(false, white = false); dress(); hold.visibility = View.GONE; if (!good) return@post say("Nothing was recorded")
+                reel = n; clip = null; filmed = true; picture(n); Darkroom.go(this); status()
+                if (prefs.getBoolean("patient", false) && !Darkroom.charging(this)) say("This clip will be developed when the phone is charging")
             }
         }
         shutter.performHapticFeedback(HapticFeedbackConstants.CONFIRM); dress(); clock.run()
     }
     private val clock = object : Runnable { override fun run() {
         if (rolling == 0L) return
-        val t = (SystemClock.elapsedRealtime() - rolling) / 1000; hold.text = String.format(Locale.US, "%d:%02d", t / 60, t % 60); hold.visibility = View.VISIBLE
-        if (getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) { cut(); say("Stopped recording because the phone is too hot") }
-        ui.removeCallbacks(this); ui.postDelayed(this, 500)
+        val t = (SystemClock.elapsedRealtime() - rolling) / 1000
+        if (t % 2 == 0L) strain().let { s -> notice = s.warning(perSecond()) ?: if (t > 3 && live.lost > .05f) "Losing frames. Try a smaller size in Settings" else null; s.stop()?.let { cut(); say("Stopped and saved your clip: $it") } }
+        hold.text = String.format(Locale.US, "%d:%02d", t / 60, t % 60) + (notice?.let { "\n$it" } ?: ""); hold.visibility = View.VISIBLE
+        ui.removeCallbacks(this); ui.postDelayed(this, 1000)
     } }
+    private fun perSecond() = if (rolling != 0L && live.rate > 0) live.rate + quality.finished / 8 + 200_000 else rate(quality)
+    /** Once a second: the time left beside the record button, and how developing is going. */
+    private fun status() {
+        val n = Darkroom.busy; val work = if (n == null) null else Darkroom.pause ?: "Developing ${(Darkroom.progress * 100).toInt()}%"
+        val left = Strain.seconds(StatFs(Darkroom.folder(this).path).availableBytes, perSecond()) / 60
+        room.text = listOfNotNull(if (video) (if (left < 1) "Under a minute left" else "$left min left") else null, work.takeIf { rolling == 0L }).joinToString("\n")
+        if (settings.isShown) states.forEach { (x, v) -> v.text = state(x) }
+        if (player.isShown) reel?.let { redoText.text = state(it) }
+    }
+    /** A clip has been developed, or couldn't be. */
+    private fun developed(n: Negative) {
+        if (n["failed"] != null) say("Couldn't develop a clip: ${n["failed"]}")
+        if (n === reel) { clip = n["clip"]?.let(Uri::parse); if (!n.file.exists()) reel = null; if (player.isShown && clip != null) watch() }
+        status(); if (settings.isShown) openSettings()
+    }
+    /** Shows a frame of a negative in the corner. */
+    private fun picture(n: Negative) = darkroom.execute { runCatching { Developer(n).still(LOOKS.find { it.name == n["film"] } ?: film, n["ev"]?.toFloat() ?: 0f, 0f) }.onSuccess { b -> ui.post { if (reel === n) thumb.setImageBitmap(Bitmap.createScaledBitmap(b, 160, 160 * b.height / b.width, true)) } } }
     /** Ends a clip, if there is one. */
-    private fun cut() { if (rolling != 0L) recorder.stop() }
+    private fun cut() { if (rolling != 0L) live.stop() }
 
-    private fun mode(v: Boolean) { video = v; cancelTimer(); dress(); start() }
+    private fun mode(v: Boolean) { video = v; cancelTimer(); dress(); status(); start(); if (v && !prefs.getBoolean("told", false)) openCosts() }
     /** Matches the controls to photo mode, video mode or recording, when only stop, zoom and exposure stay. */
     private fun dress() {
         val on = rolling != 0L; finder.keepScreenOn = on
@@ -207,11 +239,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         shutter.background = GradientDrawable().apply { if (on) cornerRadius = dp(12).toFloat() else shape = GradientDrawable.OVAL; setColor(if (video) RED else TEXT); setStroke(dp(5), LINE) }
         shutter.contentDescription = if (on) "Stop recording" else if (video) "Start recording" else "Take photo"
         modeButton.text = if (video) "Photo" else "Video"; modeButton.contentDescription = "Switch to ${modeButton.text}"; showRaw()
+        openButton.visibility = if (video) View.GONE else View.VISIBLE; settingsButton.visibility = if (video) View.VISIBLE else View.GONE
     }
     /** The next lens. While recording, only zoom on the camera in use. */
     private fun nextLens() { val all = camera.lenses; if (all.isEmpty()) return; val id = all[lens % all.size].id; do lens = (lens + 1) % all.size while (rolling != 0L && all[lens].id != id); start() }
     override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
-        if (code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP || review.isShown || guide.isShown || player.isShown) return super.onKeyDown(code, e)
+        if (code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP || listOf(review, guide, player, settings, costs).any { it.isShown }) return super.onKeyDown(code, e)
         if (e.repeatCount == 0) shoot(); return true
     }
 
@@ -279,17 +312,16 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                     if (save && p.uri == null) say("Couldn't save the photo. Is storage full?")
                     if (mine == job) {
                         val bmp = p.bitmap; print = p; reviewPhoto.photo = bmp; saveCopy.visibility = if (save) View.INVISIBLE else View.VISIBLE
-                        clip = null; thumb.setImageBitmap(Bitmap.createScaledBitmap(bmp, 160, 160 * bmp.height / bmp.width, true))
+                        filmed = false; thumb.setImageBitmap(Bitmap.createScaledBitmap(bmp, 160, 160 * bmp.height / bmp.width, true))
                     }
                 }?.onFailure { say("Couldn't develop that photo") }
             }
         }
     }
 
-    private fun create(ext: String, mime: String): Uri? = contentResolver.insert(if (ext == "mp4") Videos.EXTERNAL_CONTENT_URI else Photos.EXTERNAL_CONTENT_URI, ContentValues().apply {
+    private fun create(ext: String, mime: String): Uri? = contentResolver.insert(Photos.EXTERNAL_CONTENT_URI, ContentValues().apply {
         put(MC.DISPLAY_NAME, "SL_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + "." + ext)
         put(MC.MIME_TYPE, mime); put(MC.RELATIVE_PATH, "Pictures/Silverlab"); put(MC.DATE_TAKEN, System.currentTimeMillis())
-        if (ext == "mp4") put(MC.IS_PENDING, 1)               // hidden from the gallery until it's finished
     })
     private fun write(p: Print): Uri? {
         val uri = create("jpg", "image/jpeg") ?: return null
@@ -360,7 +392,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun choose(f: Film) {
         val old = fps(); film = f; prefs.edit().putString("film", f.name).apply(); shootStrip.select(f)
-        java.util.concurrent.ForkJoinPool.commonPool().execute { val r = Look.recipe(f); ui.post { if (f === film) { recipe = r; recorder.recipe = r; look() } } }
+        java.util.concurrent.ForkJoinPool.commonPool().execute { val r = Look.recipe(f); ui.post { if (f === film) live.recipe = r } }
         if (video) { if (fps() != old) start() } else darkroom.execute { Engine.prepare(f, longEdge) }
     }
 
@@ -368,16 +400,18 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         finder = TextureView(this).apply {
             surfaceTextureListener = this@MainActivity; contentDescription = "Viewfinder. Tap to focus."
             setOnTouchListener { v, e -> if (e.action == MotionEvent.ACTION_UP) {
-                camera.focusAt(e.x / v.width, e.y / v.height); v.performClick()
+                camera.lenses.getOrNull(lens)?.let { l -> val at = Look.move(Look.place(l.turn, l.front), e.x / v.width, e.y / v.height); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }; v.performClick()
                 marker.x = e.x - marker.width / 2; marker.y = e.y - marker.height / 2
                 marker.animate().cancel(); marker.alpha = 1f; marker.animate().alpha(0f).setStartDelay(900).duration = 200
             }; true }
         }
         marker = View(this).apply { alpha = 0f; background = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setStroke(dp(2), HINT) } }
         hold = label("", 15f, bold = true).apply { visibility = View.GONE; setPadding(dp(12), dp(6), dp(12), dp(6)); background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(BG) }; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        rawButton = button("") { if (video) sound = !sound else saveRaw = !saveRaw; prefs.edit().putBoolean("raw", saveRaw).putBoolean("sound", sound).apply(); showRaw() }
+        rawButton = button("") { if (video) prefs.edit().putBoolean("sound", !prefs.getBoolean("sound", true)).apply() else { saveRaw = !saveRaw; prefs.edit().putBoolean("raw", saveRaw).apply() }; showRaw() }
         shootStrip = Strip(::choose)
-        thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo or video"; clickable { clip.let { if (it != null) watch(it) else if (print != null) openReview() } } }
+        thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo or video"; clickable { if (filmed) watch() else if (print != null) openReview() } }
+        room = label("", 12f, MUTED).apply { setPadding(dp(8), 0, dp(4), 0) }
+        openButton = button("Open") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 1) }; settingsButton = button("Settings") { openSettings() }
         busy = ProgressBar(this).apply { visibility = View.GONE }
         shutter = View(this).apply { setOnClickListener { shoot() } }
         lensButton = button("1x") { nextLens() }.apply { setPadding(0, 0, 0, 0); maxLines = 1; contentDescription = "Switch lens"; background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setStroke(dp(1), LINE) } }
@@ -387,43 +421,115 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         val finderBox = object : FrameLayout(this) {
             override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w) * 4 / 3, MeasureSpec.EXACTLY))
         }.apply { addView(finder); addView(marker, dp(64), dp(64)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) }) }
-        topBar = bar(rawButton, button("Timer off") {}.apply { setOnClickListener { cancelTimer(); timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 }; text = if (timer == 0) "Timer off" else "Timer $timer s" } }, gap(), button("Open") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 1) }, button("Film guide") { guide.visibility = View.VISIBLE })
+        topBar = bar(rawButton, button("Timer off") {}.apply { setOnClickListener { cancelTimer(); timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 }; text = if (timer == 0) "Timer off" else "Timer $timer s" } }, gap(), openButton, settingsButton, button("Film guide") { guide.visibility = View.VISIBLE })
         val main = column(
             topBar.sized(-1, dp(48)),
             finderBox.sized(-1, -2),
-            exposure({ ev = it; recorder.gain = gain * 2f.pow(ev); look() }, {}).first.sized(-1, dp(40)),
+            exposure({ ev = it; live.ev = it }, {}).first.sized(-1, dp(40)),
             shootStrip.sized(-1, -2),
-            bar(bar(thumbBox.sized(dp(56), dp(56))).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)),
+            bar(bar(thumbBox.sized(dp(56), dp(56)), room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)),
                 bar(gap(), modeButton.sized(-2, dp(48)), gap(), lensButton.sized(dp(56), dp(48))).sized(0, -2, 1f)).apply { setPadding(dp(24), 0, dp(24), 0) }.sized(-1, 0, 1f),
         )
-        guide = buildGuide(); review = buildReview(); compare = buildCompare(); player = buildPlayer(); dress()
+        guide = buildGuide(); review = buildReview(); compare = buildCompare(); player = buildPlayer(); settings = page(); costs = page(); dress()
         val root = FrameLayout(this).apply {
-            setBackgroundColor(BG); addView(main); addView(player); addView(review); addView(compare); addView(guide)
+            setBackgroundColor(BG); addView(main); addView(settings); addView(player); addView(costs); addView(review); addView(compare); addView(guide)
             setOnApplyWindowInsetsListener { v, i -> val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()); v.setPadding(b.left, b.top, b.right, b.bottom); WindowInsets.CONSUMED }
         }
         // Screen readers should only find the top screen, not the ones behind it.
-        val screens = listOf(main, player, review, compare, guide)
+        val screens = listOf(main, settings, player, costs, review, compare, guide)
         root.viewTreeObserver.addOnGlobalLayoutListener {
             val top = screens.last { it.visibility == View.VISIBLE }
+            covered = top !== main; rest()
             screens.forEach { it.importantForAccessibility = if (it === top) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         }
         setContentView(root); choose(film)
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; player.isShown -> unwatch(); else -> moveTaskToBack(true) } }
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
     }
 
     private fun showRaw() {
-        rawButton.text = if (video) (if (sound) "Sound on" else "Sound off") else if (saveRaw) "RAW saved too" else "JPEG only"
+        rawButton.text = if (video) (if (prefs.getBoolean("sound", true)) "Sound on" else "Sound off") else if (saveRaw) "RAW saved too" else "JPEG only"
         rawButton.contentDescription = if (video) rawButton.text else "File format: ${rawButton.text}"
     }
 
-    /** Plays the last clip. */
+    private fun page() = FrameLayout(this).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+    private fun taken(n: Negative) = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(n["taken"]?.toLong() ?: n.file.lastModified()))
+    private fun size(b: Long) = if (b >= 1_000_000_000) String.format(Locale.US, "%.1f GB", b / 1e9) else "${b / 1_000_000} MB"
+    private fun state(n: Negative) = when { n === Darkroom.busy -> Darkroom.pause ?: "Developing ${(Darkroom.progress * 100).toInt()}%"; n["todo"] != null -> if (prefs.getBoolean("patient", false) && n["todo"] != "now" && !Darkroom.charging(this)) "Waiting for the charger" else "Waiting to be developed"
+        n["failed"] != null -> "Not developed: ${n["failed"]}"; else -> "Developed on ${n["film"]}" }
+
+    /** Plays a clip, and lets its look be changed while the negative is still there. */
     private fun buildPlayer(): View {
-        tape = VideoView(this).apply { setMediaController(MediaController(this@MainActivity)); setOnErrorListener { _, _, _ -> say("Can't play that video"); true } }
-        return column(bar(button("Close") { unwatch() }, gap(), button("Share") { clip?.let { share(it, "video/mp4") } }).sized(-1, dp(48)),
-            FrameLayout(this).apply { addView(tape, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)) }.sized(-1, 0, 1f)).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+        tape = VideoView(this).apply { setMediaController(MediaController(this@MainActivity)); setOnErrorListener { _, _, _ -> say("Can't play that video"); true }; setOnPreparedListener { frame.visibility = View.GONE } }
+        frame = ImageView(this).apply { contentDescription = "A frame of the clip"; setBackgroundColor(BG) }
+        clipStrip = Strip { f -> clipStrip.select(f); clipFilm = f; tryOut() }; val (row, seek) = exposure({}, { v -> clipEv = v; tryOut() }); clipSeek = seek
+        redoText = label("", 13f, MUTED); redoButton = button("Develop") { reel?.let { n -> n.set("film" to clipFilm.name, "ev" to clipEv, "todo" to "now", "order" to System.nanoTime(), "failed" to null); Darkroom.go(this); redoButton.visibility = View.INVISIBLE; status() } }
+        redo = column(bar(redoText.sized(0, -2, 1f), redoButton).apply { setPadding(dp(16), 0, dp(4), 0); minimumHeight = dp(48) }, row.sized(-1, dp(40)), clipStrip.sized(-1, -2), Space(this).sized(1, dp(16)))
+        return column(bar(button("Close") { unwatch() }, gap(), button("Share") { clip?.let { share(it, "video/mp4") } ?: say("This clip isn't developed yet") }).sized(-1, dp(48)),
+            FrameLayout(this).apply { addView(tape, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)); addView(frame, -1, -1) }.sized(-1, 0, 1f), redo).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
     }
-    private fun watch(u: Uri) { player.visibility = View.VISIBLE; tape.setVideoURI(u); tape.start() }
-    private fun unwatch() { tape.stopPlayback(); player.visibility = View.GONE }
+    private var clipFilm = PORTRAIT; private var clipEv = 0f
+    private fun watch() {
+        val n = reel; val u = clip; if (n == null && u == null) return; player.visibility = View.VISIBLE; redo.visibility = if (n == null) View.GONE else View.VISIBLE; redoButton.visibility = View.INVISIBLE; tape.stopPlayback(); frame.setImageDrawable(null); frame.visibility = View.VISIBLE
+        if (n != null) { clipFilm = LOOKS.find { it.name == n["film"] } ?: PORTRAIT; clipEv = n["ev"]?.toFloat() ?: 0f; clipStrip.select(clipFilm); clipSeek.progress = Math.round(clipEv * 10) + 20; redoText.text = state(n) }
+        if (u != null) { tape.visibility = View.VISIBLE; tape.setVideoURI(u); tape.start() } else { tape.visibility = View.GONE; tryOut() }
+    }
+    /** Shows a frame of the clip in the look being chosen. */
+    private fun tryOut() { val n = reel ?: return; val f = clipFilm; val v = clipEv; val part = if (tape.duration > 0) tape.currentPosition / tape.duration.toFloat() else .3f; val mine = ++job
+        if (f.name != n["film"] || abs(v - (n["ev"]?.toFloat() ?: 0f)) > .01f || n["failed"] != null) redoButton.visibility = View.VISIBLE else redoButton.visibility = View.INVISIBLE
+        if (tape.isPlaying) tape.pause()
+        darkroom.execute { if (mine == job) runCatching { Developer(n).still(f, v, part) }.onSuccess { b -> ui.post { if (mine == job && player.isShown) { frame.setImageBitmap(b); frame.visibility = View.VISIBLE } } }.onFailure { Log.w("Silverlab", "No still", it); ui.post { say("Can't read that negative") } } }
+    }
+    private fun unwatch() { job++; tape.stopPlayback(); tape.visibility = View.GONE; player.visibility = View.GONE }
+
+    // ---- Video settings ----
+
+    private fun closeSettings() { settings.visibility = View.GONE; states.clear(); showRaw(); status(); start() }
+    private fun openSettings() {
+        val list = column().apply { setPadding(dp(16), 0, dp(16), dp(32)) }; val place = (settings.getChildAt(0) as? ViewGroup)?.getChildAt(1)?.scrollY ?: 0
+        fun title(s: String) = list.addView(label(s, 20f, bold = true).apply { setPadding(0, dp(24), 0, dp(4)) })
+        fun note(s: String) = list.addView(label(s, 14f, MUTED).apply { setPadding(0, 0, 0, dp(4)) })
+        fun <T> choice(options: List<Triple<T, String, String>>, now: T, pick: (T) -> Unit) = list.addView(RadioGroup(this).apply { options.forEach { (v, name, about) -> addView(RadioButton(context).apply {
+            id = View.generateViewId(); isChecked = v == now; textSize = 15f; setTextColor(TEXT); minHeight = dp(48); setPadding(dp(8), dp(6), 0, dp(6))
+            text = if (about.isEmpty()) name else android.text.SpannableString("$name\n$about").apply { setSpan(android.text.style.ForegroundColorSpan(MUTED), name.length, length, 0); setSpan(android.text.style.RelativeSizeSpan(.87f), name.length, length, 0) }
+            setOnClickListener { pick(v) } }, -1, -2) } })
+        fun put(change: android.content.SharedPreferences.Editor.() -> Unit) { prefs.edit().apply(change).apply() }
+        val lighter = prefs.getBoolean("lighter", false)
+
+        title("Picture size"); note("Storage counts the negative and the finished clip together.")
+        choice(Quality.entries.map { q -> val known = prefs.getLong("bytes_${q.name}_$lighter", 0) > 0; Triple(q, "${q.label}, ${q.height * 4 / 3} x ${q.height}", if (!Live.fits(q)) "This phone can't record video this big, so a smaller size is used" else if (known) "${size(rate(q) * 60)} a minute, going by your last clip" else "Aims for about ${size(rate(q) * 60)} a minute") }, quality) { put { putString("quality", it.name) } }
+        title("Frames a second"); choice(listOf(Triple(0, "Match the look", "24 for film, 30 for digicams and camcorders"), Triple(24, "24", ""), Triple(30, "30", "")), prefs.getInt("fps", 0)) { put { putInt("fps", it) } }
+        title("Sound"); choice(listOf(Triple(true, "On", ""), Triple(false, "Off", "")), prefs.getBoolean("sound", true)) { put { putBoolean("sound", it) } }
+        title("Where the picture comes from"); choice(listOf(Triple(false, "The sensor (RAW)", "Silverlab makes all the colour, exposure and noise decisions"), Triple(true, "The phone", "Less work for a phone that can't keep up. Uses the phone maker's processing: its colour, noise removal and white balance")), lighter) { put { putBoolean("lighter", it) }; openSettings() }
+        title("Negatives"); note("A negative is what you filmed, before it gets a look. While you keep it, you can change the film and brightness of that clip.")
+        choice(listOf(Triple(true, "Keep until I delete them", ""), Triple(false, "Delete once the clip is saved", "Saves storage, but that clip's look can't be changed any more")), prefs.getBoolean("keep", true)) { put { putBoolean("keep", it) } }
+        title("Developing"); choice(listOf(Triple(false, "Straight away", ""), Triple(true, "Only while charging", "Saves battery and keeps the phone cooler. Long clips need Silverlab open while it charges")), prefs.getBoolean("patient", false)) { put { putBoolean("patient", it) }; Darkroom.go(this) }
+
+        val all = Darkroom.negatives(this).filter { it["seconds"] != null || it["todo"] != null || it["failed"] != null }; states.clear()
+        title("Stored negatives"); note(if (all.isEmpty()) "None yet." else "${all.size} taking ${size(all.sumOf { it.file.length() })}. Tap one to change its look.")
+        fun warn(what: String, yes: () -> Unit) = AlertDialog.Builder(this).setTitle(what).setMessage("Finished clips stay in your gallery, but you won't be able to change their film or brightness any more. Clips that aren't developed yet will be lost.").setPositiveButton("Delete") { _, _ -> yes(); openSettings() }.setNegativeButton("Keep", null).show()
+        fun remove(n: Negative) { if (n === reel) { reel = null; if (clip == null) { filmed = false; thumb.setImageDrawable(null) } }; n["part"]?.let { contentResolver.delete(Uri.parse(it), null, null) }; n.delete() }
+        for (n in all) {
+            val now = label(state(n), 13f, MUTED); states += n to now; val s = n["seconds"]?.toFloat()?.toInt()
+            list.addView(bar(column(label("${taken(n)}, ${n["film"]}", 15f), label(listOfNotNull(s?.let { String.format(Locale.US, "%d:%02d", it / 60, it % 60) }, size(n.file.length())).joinToString(", "), 13f, MUTED), now).apply { setPadding(0, dp(8), 0, dp(8)); clickable { reel = n; clip = n["clip"]?.let(Uri::parse); filmed = true; picture(n); watch() } }.sized(0, -2, 1f),
+                button("Delete") { warn("Delete this negative?") { remove(n) } })); list.addView(View(this).apply { setBackgroundColor(LINE) }.sized(-1, 1))
+        }
+        if (all.size > 1) list.addView(button("Delete all ${all.size} negatives") { warn("Delete all ${all.size} negatives?") { all.forEach(::remove) } }.apply { setPadding(0, 0, 0, 0) }.sized(-2, dp(48)))
+        title("What video costs"); list.addView(button("Read it again") { openCosts() }.apply { setPadding(0, 0, 0, 0) }.sized(-2, dp(48)))
+        settings.removeAllViews(); settings.addView(column(bar(button("Close") { closeSettings() }).sized(-1, dp(48)), ScrollView(this).apply { addView(list); post { scrollTo(0, place) } }.sized(-1, 0, 1f))); settings.visibility = View.VISIBLE
+    }
+
+    /** Shown once, before the first video. */
+    private fun openCosts() {
+        val list = column().apply { setPadding(dp(16), dp(24), dp(16), dp(24)) }; list.addView(label("Before you film", 20f, bold = true).apply { setPadding(0, 0, 0, dp(8)) })
+        listOf("Silverlab doesn't use the phone's finished video. It records the light the sensor saw, as a negative, and develops it afterwards. That's how you can change the film later. It costs more than normal video.",
+            "Storage: Silverlab aims for about ${size(quality.rate * 60)} a minute at the ${quality.label.lowercase()} size, and Settings shows the real figure once you've filmed a clip. The time left is shown beside the record button.",
+            "Heat and battery: filming keeps the camera, graphics chip and storage all busy, so expect a warm phone and a faster drain. If the phone gets too hot, or storage or battery run out, Silverlab stops and saves what you have.",
+            "Developing: a clip appears in your gallery once it's developed, which starts when you stop filming. You can leave the app while it works.",
+            "Negatives stay inside Silverlab until you delete them in Settings. Removing the app deletes them. Finished clips in your gallery stay.")
+            .forEach { list.addView(label(it, 15f).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, dp(8), 0, dp(8)) }) }
+        val ok = button("Got it") { prefs.edit().putBoolean("told", true).apply(); costs.visibility = View.GONE }.apply { background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(TEXT) }; setTextColor(BG) }
+        costs.removeAllViews(); costs.addView(column(ScrollView(this).apply { addView(list) }.sized(-1, 0, 1f), column(ok.sized(-1, dp(48))).apply { setPadding(dp(16), 0, dp(16), dp(16)) })); costs.visibility = View.VISIBLE
+    }
 
     private lateinit var reviewSeek: SeekBar
     private lateinit var reviewBusy: ProgressBar
@@ -480,13 +586,13 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             }
             if (f === CAMCORDERS[0]) {
                 list.addView(label("The camcorders", 20f, bold = true).apply { setPadding(0, dp(32), 0, dp(4)) })
-                list.addView(label("Home movies on small film and three kinds of tape. They work for photos too. Video in any look records at 4:3 with sound: 24 frames a second for film, 30 for the rest.", 14f, MUTED))
+                list.addView(label("Home movies on small film and three kinds of tape. They work for photos too. Video in any look records at 4:3 with sound, and you can change its look afterwards.", 14f, MUTED))
             }
             list.addView(label(f.name, 16f, bold = true).apply { setPadding(0, dp(16), 0, 0) })
             list.addView(label("Like ${f.like}", 13f, MUTED))
             list.addView(label("Best for: ${f.best}\nAvoid: ${f.avoid}\nExposure: ${f.tip}", 14f).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, dp(6), 0, dp(16)) }); list.addView(rule())
         }
-        list.addView(label("In the viewfinder, films marked “Suits this light” fit how bright the scene is, whether it has faces, and whether it is mostly greens and blues. The app can't tell a street from a beach, so check this guide for those. In dim light it takes several photos and merges them, so hold still. Video can't do that, so it gets noisier, and bright skies wash out sooner than in photos.", 14f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
+        list.addView(label("In the viewfinder, films marked “Suits this light” fit how bright the scene is, whether it has faces, and whether it is mostly greens and blues. The app can't tell a street from a beach, so check this guide for those. In dim light it takes several photos and merges them, so hold still. Video can't do that, so it gets noisier.", 14f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
         return column(bar(button("Close") { guide.visibility = View.GONE }).sized(-1, dp(48)), ScrollView(this).apply { addView(list) }.sized(-1, 0, 1f))
             .apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
     }

@@ -13,7 +13,8 @@ camcorder. Everything happens on the phone: no account, no internet, no ads.
 ## What it does
 
 - Six films, four old digital cameras and four home-movie cameras, shown live in the viewfinder.
-- Records video with sound in any of them.
+- Films video from the RAW sensor too, with sound. You can change a clip's look and brightness afterwards.
+- Makes its own colour, white balance, exposure and noise decisions, instead of using the phone's processing.
 - Suggests films for the light, and has a guide to which one suits which shot.
 - Develops a 12-megapixel photo in under a second on a Galaxy S26.
 - Merges 4 to 8 frames in dim light, leaving out anything that moved.
@@ -25,7 +26,8 @@ camcorder. Everything happens on the phone: no account, no internet, no ads.
 
 1. On your phone, download the `.apk` file from the [latest release](https://github.com/abhijitkar10/silverlab/releases/latest).
 2. Open it. Android will ask you to allow installs from your browser or file manager.
-3. Open Silverlab and allow the camera. It asks for the microphone the first time you record. If you say no, clips are silent.
+3. Open Silverlab and allow the camera. It asks for the microphone, and to show developing progress as a notification, when
+   you record. If you say no to the microphone, clips are silent.
 
 The phone's camera must share RAW photos with apps. Many recent phones do, and the app tells you if yours doesn't.
 It has only been tested on a Galaxy S26 (Exynos), so reports from other phones are welcome in
@@ -39,10 +41,37 @@ It has only been tested on a Galaxy S26 (Exynos), so reports from other phones a
 - **Open**, or Share from another app, develops an existing photo. RAW files from this app work best.
   Compressed RAW files, such as Expert RAW's, open as their preview picture.
 
-**Video:** choose a look, tap **Video**, then the red button. While recording you can still zoom with the lens button, change
-the exposure and tap to focus. Tap the small picture afterwards to watch or share the clip. You can't change a clip's look later.
+**Video:** choose a look, tap **Video**, then the red button. While recording you can still change lens, change the exposure
+and tap to focus. When you stop, the clip is developed in the background and then appears in your gallery. Tap the small
+picture to watch it, share it, or develop it again with another film or brightness.
 
-Photos and videos are saved in `Pictures/Silverlab`. A minute of video takes about 150 MB.
+Photos and videos are saved in `Pictures/Silverlab`.
+
+## Video: storage, heat and battery
+
+Silverlab doesn't record finished video. It stores what the sensor saw as a **negative**, and develops that afterwards. This
+is why you can change your mind later, and why it costs more than normal video.
+
+| Size | Picture | Storage the app aims for, a minute |
+|---|---|---|
+| Small | 960 x 720 | 420 MB |
+| Standard (default) | 1440 x 1080 | 910 MB |
+| High | 2016 x 1512 | 1.6 GB |
+
+That is the negative and the finished clip together. These are the app's targets, **not measurements**. After your first clip,
+Settings shows what it really used. The time you have left is shown beside the record button.
+
+- **Heat and battery:** filming keeps the camera, graphics chip and storage busy, so expect a warm phone and a faster drain.
+  How warm and how fast hasn't been measured yet. The app warns you when the phone gets hot, or when storage or battery run
+  low. It stops and saves your clip before any of them becomes a problem, and tells you why.
+- **Developing** pauses while the phone is hot or you're filming. If the app or phone restarts, unfinished clips
+  are developed the next time you open Silverlab.
+- **Negatives** are kept inside the app until you delete them in Settings, one by one or all at once. Removing the app deletes
+  them too. Finished clips stay in your gallery.
+
+In video mode, **Settings** also lets you choose 24 or 30 frames a second, turn sound off, delete each negative once its clip
+is saved, develop only while charging, or use the phone's own processed picture, which is less work for a phone that can't
+keep up.
 
 ## The looks
 
@@ -95,8 +124,27 @@ curve, with its noise, sharpening and smaller picture size.
 add streaky noise. VHS also makes the lines waver. Reel 1974 is a film, enlarged from a much smaller frame, so its grain
 is big and its video wobbles and flickers slightly.
 
-**Video** can't use RAW. The phone hands over frames it has already processed, and the graphics chip gives each one the
-look as it is recorded. Films and Reel 1974 run at 24 frames a second, the rest at 30. Clips are 4:3, 1440 x 1080.
+**Video** starts from the same RAW data as photos. For each frame, the graphics chip takes off the sensor's black level, joins
+each group of red, green and blue pixels into one, shrinks the picture and stores it on a logarithmic curve, which keeps
+detail in both shadows and highlights. That goes into a 10-bit video file, the negative. The look, noise removal, grain,
+glow, sharpening and tape effects are only added when it is developed. Films and Reel 1974 run at 24 frames a second and the
+rest at 30, unless you choose otherwise. Clips are 4:3.
+
+**White balance and exposure** are Silverlab's own. White balance finds the daylight or lamp that best explains the colours in
+the RAW picture. Exposure looks at the RAW brightness, protects highlights, and sets the shutter and ISO itself.
+
+### What still comes from the phone maker
+
+RAW isn't completely untouched, and an app can't change these:
+
+- The sensor joins its small pixels into 12-megapixel RAW frames before any app sees them.
+- On the Galaxy S26, the dark corners of the lens are already corrected in the RAW data. Silverlab assumes other phones do the same.
+- The phone's autofocus and stabiliser move the lens.
+- The numbers that turn sensor colours into real colours are the ones the maker stores in the phone. Silverlab builds its
+  own colours on top of them.
+
+Choosing **The phone** in Settings uses the maker's full processing instead. The app says so if a lens can't stream RAW fast
+enough and it has to do this by itself.
 
 ### How accurate is it?
 
@@ -105,6 +153,7 @@ look as it is recorded. Films and Reel 1974 run at 24 frames a second, the rest 
   800T is made from) and Fujifilm's Velvia 50 bulletin.
 - **Grain ratings** are published for Tri-X, Velvia and 500T, and estimated for the rest. Colour strength, contrast,
   glow, crystal size and edge strength are tuned by eye.
+- **White balance, exposure and noise removal** are set by eye. They haven't been measured against a colour chart.
 - **Digicam colours** were fitted to RAW files and the JPEGs the cameras made from them: two Canons, seven Fujifilms,
   one Kodak and six Olympuses of that era. Tests check them to within 4 levels out of 255 on average. Very strong
   colours can be further off, and Sunny rests on a single photo. Noise and sharpening are set by eye.
@@ -128,8 +177,11 @@ If you share your own version, use your own key and change `applicationId` in `b
 |---|---|
 | `Films.kt` | Every film, digicam and camcorder, and the guide. **Start here to change a look.** |
 | `Engine.kt` | The simulation that develops photos. Plain Kotlin, so it runs and tests without a phone |
-| `Preview.kt` | A faster version of the same looks, shared by the viewfinder and video |
-| `Recorder.kt` | Records video with a look and sound |
+| `Look.kt` | A faster version of the same looks for the graphics chip, shared by the viewfinder and video |
+| `Chip.kt` | Runs RAW frames and looks on the graphics chip |
+| `Live.kt` | The viewfinder, and recording negatives with sound |
+| `Negative.kt`, `Darkroom.kt` | The negative file, and developing it into a finished clip |
+| `Light.kt` | White balance, exposure, video sizes, and when to warn or stop |
 | `Merge.kt` | Lines up and merges dim-light bursts |
 | `Dng.kt`, `Frame.kt` | Reading RAW files and sensor data |
 | `Camera.kt`, `MainActivity.kt` | The camera and the screens |
@@ -143,10 +195,13 @@ picker, viewfinder, Compare and guide pick it up from there, and the tests check
 - With RAW saving on, the RAW file from a burst holds its first frame, not the merged one.
 - Suggestions don't recognise places or objects, only light, faces and colour. They cover the films, not the other looks.
 - The viewfinder and video use simpler grain, glow and edges than photos, to keep up with the camera.
-- Video is noisier than photos in dim light, and bright skies turn white sooner.
-- Clips stop at 4 GB, about 26 minutes, or when storage runs low or the phone gets very hot. Leaving the app also ends the clip.
-- You can't switch between the front and back cameras while recording.
-- Lens shading correction is assumed to be applied by the phone.
+- Video from RAW is new. It has been tested on an Android emulator, **not yet on a real phone**, so its speed, heat, battery use
+  and sound timing are unknown. If it can't keep up, the app tells you. Try the Small size, or **The phone** in Settings.
+- Video can't merge several shots like photos do, so it is noisier in dim light.
+- Wide lenses bend straight lines slightly, and Silverlab doesn't correct that.
+- The picture freezes for a moment when you change lens while recording. You can't switch between the front and back cameras.
+- Leaving the app ends the clip. If the app crashes while filming, the last seconds are lost and the rest is recovered.
+- Changing a clip's look saves another clip, and leaves the first one.
 
 ## Credits and licence
 

@@ -7,7 +7,7 @@ android {
         applicationId = "app.silverlab"
         minSdk = 33   // live film preview needs RuntimeShader
         targetSdk = 36
-        versionCode = 4
+        versionCode = 5
         versionName = "0.4"
     }
     buildTypes {

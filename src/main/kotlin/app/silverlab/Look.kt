@@ -1,14 +1,14 @@
 package app.silverlab
 
-import android.graphics.*
+import android.graphics.Bitmap
 
 /**
- * Live version of [Engine], for the viewfinder and for video. [MATHS] is one text for both: it keeps to the words that Android's
- * viewfinder shaders (AGSL) and OpenGL ES share. Each side adds `size`, the picture's, `cam`, the camera's picture at a point, and `speck`, the grain there.
+ * [Engine] for moving pictures, worked out on the graphics chip. [Chip] runs [MATHS] for the viewfinder and finished clips alike, and
+ * adds `size`, the picture's, `cam`, the scene at a point, and `speck`, the grain there.
  * Glow, edges and grain follow the same rules as the photo, but are worked out from fewer points to keep up with the camera.
  */
 object Look {
-    const val WIDTH = 1440; const val HEIGHT = 1080
+    const val WIDTH = 1440
     const val TILE = 512
 
     const val MATHS = """
@@ -40,9 +40,8 @@ object Look {
         }
         vec3 light(vec3 c) {
             vec3 lin = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
-            vec3 e = vec3(dot(lin, vec3(.6274, .3293, .0433)), dot(lin, vec3(.0691, .9195, .0114)), dot(lin, vec3(.0164, .0880, .8956)));
-            float hot = clamp((max(e.r, max(e.g, e.b)) - 0.9) * 10.0, 0.0, 1.0);   // as Engine.unclip
-            return e * (1.0 + 4.0 * hot * hot) * gain * balance;
+            float hot = clamp((max(lin.r, max(lin.g, lin.b)) - 0.9) * 10.0, 0.0, 1.0);   // as Engine.unclip
+            return lin * (1.0 + 4.0 * hot * hot) * gain * balance;
         }
         vec3 layers(vec3 e) { return mono > 0.5 ? vec3(dot(e, bw)) : e; }
         vec3 logE(vec3 e) { return log2(max(e, vec3(1e-6)) / 0.18) * 0.30103; }
@@ -123,31 +122,23 @@ object Look {
 
     private val random = java.util.Random()
     /** What changes from one frame to the next: the grain, the waver of tape, and small film's wobble and flicker in the gate. */
-    fun moment(film: Film): Map<String, FloatArray> = buildMap {
+    fun moment(film: Film, seconds: Float): Map<String, FloatArray> = buildMap {
         for (i in 0..2) put("at$i", FloatArray(2) { random.nextInt(TILE).toFloat() })
-        put("phase", floatArrayOf(android.os.SystemClock.uptimeMillis() % 100_000 / 400f))
+        put("phase", floatArrayOf(seconds % 100 * 2.5f))
         fun shaky(by: Float) = if (film.frameUm < 10000) random.nextGaussian().toFloat() * by else 0f
         put("shake", floatArrayOf(shaky(1.2f), shaky(1.2f), 1 + shaky(.012f)))
     }
+    /**
+     * Where a place in a picture comes from on the sensor, both measured 0 to 1 from the top left, as an OpenGL matrix. [rotation] is how far
+     * the sensor's picture must turn clockwise to be upright, and [mirror] flips it afterwards, as a selfie viewfinder does.
+     */
+    fun place(rotation: Int, mirror: Boolean = false): FloatArray {
+        val m = when (rotation) { 90 -> floatArrayOf(0f, -1f, 1f, 0f, 0f, 1f); 180 -> floatArrayOf(-1f, 0f, 0f, -1f, 1f, 1f); 270 -> floatArrayOf(0f, 1f, -1f, 0f, 1f, 0f); else -> floatArrayOf(1f, 0f, 0f, 1f, 0f, 0f) }
+        if (mirror) { m[4] += m[0]; m[5] += m[1]; m[0] = -m[0]; m[1] = -m[1] }
+        return floatArrayOf(m[0], m[1], 0f, 0f, m[2], m[3], 0f, 0f, 0f, 0f, 1f, 0f, m[4], m[5], 0f, 1f)
+    }
+    fun move(m: FloatArray, x: Float, y: Float) = m[0] * x + m[4] * y + m[12] to m[1] * x + m[5] * y + m[13]
+
     /** Which way is right in a [WIDTH]-tall viewfinder when the phone is turned clockwise by [turn] degrees. */
     fun along(turn: Int) = when (turn) { 90 -> floatArrayOf(0f, -1f); 180 -> floatArrayOf(-1f, 0f); 270 -> floatArrayOf(0f, 1f); else -> floatArrayOf(1f, 0f) }
-}
-
-class Preview {
-    private val shader = RuntimeShader("uniform shader content; uniform shader grains; uniform vec2 size;\n" +
-        "vec3 cam(vec2 p) { return content.eval(clamp(p, vec2(0.5), size - 0.5)).rgb; }\nvec3 speck(vec2 p) { return grains.eval(floor(p) + 0.5).rgb; }\n" + Look.MATHS +
-        "\nhalf4 main(float2 p) { return half4(half3(look(p)), 1.0); }")
-    private var last: Look.Recipe? = null
-
-    /** The look for one frame of a [w] x [h] viewfinder, with the phone turned by [turn]. */
-    fun effect(recipe: Look.Recipe, gain: Float, w: Int, h: Int, turn: Int): RenderEffect {
-        if (recipe !== last) {
-            recipe.numbers.forEach { (k, v) -> shader.setFloatUniform(k, v) }
-            shader.setInputBuffer("grains", BitmapShader(recipe.grain, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)); last = recipe
-        }
-        Look.moment(recipe.film).forEach { (k, v) -> shader.setFloatUniform(k, v) }
-        shader.setFloatUniform("gain", gain); shader.setFloatUniform("unit", maxOf(w, h).toFloat() / Look.WIDTH)
-        shader.setFloatUniform("size", w.toFloat(), h.toFloat()); shader.setFloatUniform("along", Look.along(turn))
-        return RenderEffect.createRuntimeShaderEffect(shader, "content")
-    }
 }

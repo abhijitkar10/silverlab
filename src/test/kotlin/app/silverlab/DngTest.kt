@@ -29,7 +29,7 @@ class DngTest {
         for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
             val f = Dng.read(dng(order))!!
             assertEquals(listOf(80, 64, 2, 90), listOf(f.width, f.height, f.cfa, f.rotation))
-            assertEquals(1023f, f.white); assertEquals(64f, f.black[3]); assertEquals(2f, f.gains[0], .01f)
+            assertEquals(1023f, f.white); assertEquals(64f, f.black[3]); assertEquals(1f, f.gains.min(), 1e-4f); assertTrue(f.gains.all { it < 4 })
             assertTrue(f.data.indices.all { f.data[it].toInt() == it % 960 })
             assertEquals(brightness(1.8, .01, 100.0), f.ev, .01f); assertEquals("Cam", f.exif["Model"])
         }
