@@ -8,7 +8,9 @@ camcorder. Everything happens on the phone: no account, no internet, no ads.
 
 ![One photo developed on the six films](docs/films.jpg)
 
-**[Download the app](https://github.com/abhijitkar10/silverlab/releases/latest)** (Android 13 or newer)
+**[Download 0.4 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.4)** (Android 13 or newer). It has everything on this page, but has only run on an Android
+emulator so far. **[Version 0.3](https://github.com/abhijitkar10/silverlab/releases/latest)** is tested on a real phone, and only takes photos: no video, camcorder looks or
+Auto edit.
 
 ## What it does
 
@@ -21,17 +23,17 @@ camcorder. Everything happens on the phone: no account, no internet, no ads.
 - Merges 4 to 8 frames in dim light, leaving out anything that moved.
 - Develops photos you already have, including uncompressed RAW (DNG) files.
 
-![The app: a developed photo, all looks side by side, and the guide](docs/app.jpg)
+![The app: an edited photo, the edit styles side by side, and the guide](docs/app.jpg)
 
 ## Install
 
-1. On your phone, download the `.apk` file from the [latest release](https://github.com/abhijitkar10/silverlab/releases/latest).
+1. On your phone, download the `.apk` file from the [releases page](https://github.com/abhijitkar10/silverlab/releases).
 2. Open it. Android will ask you to allow installs from your browser or file manager.
 3. Open Silverlab and allow the camera. It asks for the microphone, and to show developing progress as a notification, when
    you record. If you say no to the microphone, clips are silent.
 
 The phone's camera must share RAW photos with apps. Many recent phones do, and the app tells you if yours doesn't.
-It has only been tested on a Galaxy S26 (Exynos), so reports from other phones are welcome in
+Version 0.3 was tested on a Galaxy S26 (Exynos) and 0.4 only on an emulator, so reports from any phone are welcome in
 [Issues](https://github.com/abhijitkar10/silverlab/issues).
 
 ## Using it
