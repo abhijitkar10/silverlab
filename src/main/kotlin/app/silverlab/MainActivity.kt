@@ -488,7 +488,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             ui.post {
                 wait(false)
                 done?.onSuccess { (pick, p) ->
-                    if (save) { p.uri?.let { small.put("$it", Bitmap.createScaledBitmap(p.bitmap, 512, 512 * p.bitmap.height / p.bitmap.width, true)) } ?: run { eager = false; say("Couldn't save the photo. Is storage full?") }; shotUri = p.uri; refresh() }
+                    if (save) { p.uri?.also { small.put("$it", Bitmap.createScaledBitmap(p.bitmap, 512, 512 * p.bitmap.height / p.bitmap.width, true)) } ?: run { eager = false; say("Couldn't save the photo. Is storage full?") }; shotUri = p.uri; refresh() }
                     if (mine == job) {
                         val bmp = p.bitmap; print = p; reviewPhoto.photo = bmp; if (save) changed = false
                         if (pick != null) { shotGrade = pick.grade; shotStrength = pick.strength }; showGrades(); showSave()
@@ -647,6 +647,11 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 if (y > top) { y = top; x = if (wide) y * 4 / 3 else y * 3 / 4 }
                 super.onMeasure(MeasureSpec.makeMeasureSpec(x, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(y, MeasureSpec.EXACTLY))
             }
+            /** The outline starts below its tip, however many lines that takes. Poses moves up if the lenses leave no room beside them. */
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+                super.onLayout(changed, l, t, r, b); if (pose != null) outline.layout(0, max(dp(48), poseBar.height), width, height - dp(48))
+                poseBar.translationY = if (pose == null && lensBar.visibility == View.VISIBLE && poseBar.right > lensBar.left) -lensBar.height.toFloat() else 0f
+            }
         }.apply { addView(finder); addView(grid, -1, -1); addView(outline, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(48); bottomMargin = dp(48) }); addView(marker, dp(64), dp(64))
             addView(poseBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM)); addView(lensBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(72) })
             addView(count, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)); addView(blocked, -1, -1) }
@@ -655,7 +660,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         val main = column(
             finderBox.sized(-1, -2).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL },
             tools.sized(-1, dp(48)), exposure({ ev = it; live.ev = it }, {}).first.sized(-1, dp(48)), looks.sized(-1, -2),
-            bar(bar(thumbBox.sized(dp(56), dp(56)), room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)), bar(gap(), modes).sized(0, dp(48), 1f)).apply { setPadding(dp(16), 0, dp(16), 0) }.sized(-1, 0, 1f),
+            bar(bar(thumbBox.sized(dp(56), dp(56)).apply { (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8) }, room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)), bar(gap(), modes).sized(0, dp(48), 1f)).apply { setPadding(dp(8), 0, dp(8), 0) }.sized(-1, 0, 1f),
         )
         message = label("", 15f).apply { visibility = View.GONE; setPadding(dp(16), dp(12), dp(16), dp(12)); background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(SURFACE); setStroke(dp(1), LINE) }; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE; setOnClickListener { hush.run() } }
         guide = buildGuide(); review = buildReview(); compare = buildCompare(); player = buildPlayer(); settings = page(); costs = page(); gallery = buildGallery(); poser = buildPoser(); viewer = buildViewer(); dress()
