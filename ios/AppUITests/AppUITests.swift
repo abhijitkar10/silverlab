@@ -3,14 +3,14 @@ import XCTest
 /// Uses the app as a person would, on the simulator's drawn scene, and keeps pictures of every screen.
 final class AppUITests: XCTestCase {
     private var app: XCUIApplication!
-    override func setUp() { continueAfterFailure = false }
+    override func setUp() { continueAfterFailure = true }
 
     private func start(_ extra: String...) { app = XCUIApplication(); app.launchArguments = ["-reset", "YES"] + extra; app.launch(); XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 20)) }
     private var finder: XCUIElement { app.descendants(matching: .any)["viewfinder"].firstMatch }
     private func shot(_ name: String) { let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a) }
     private func tap(_ name: String, line: UInt = #line) { let b = app.buttons[name].firstMatch; XCTAssertTrue(b.waitForExistence(timeout: 5), "\(name) isn't there", line: line); b.tap() }
     /// The question about Photos comes from the system.
-    private func allowPhotos() { let b = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]; if b.waitForExistence(timeout: 8) { b.tap() } }
+    private func allowPhotos() { let b = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch; if b.waitForExistence(timeout: 8) { b.tap() } }
     private func developed(line: UInt = #line) { XCTAssertTrue(app.descendants(matching: .any)["Developed photo"].waitForExistence(timeout: 60), "Never finished developing", line: line) }
 
     func test1Camera() throws {
@@ -20,7 +20,7 @@ final class AppUITests: XCTestCase {
         try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
         tap("0.5 times zoom"); sleep(2); shot("camera-0.5x"); tap("3 times zoom"); sleep(1); shot("camera-3x"); tap("Front camera"); sleep(1); shot("camera-front"); XCTAssertFalse(app.buttons["Flash off"].exists); tap("1 times zoom")
         finder.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)).tap(); shot("focus")
-        app.sliders["Exposure"].adjust(toNormalizedSliderPosition: 0.75); let back = app.buttons["Set Exposure back to 0 EV"]; XCTAssertTrue(back.waitForExistence(timeout: 3)); sleep(1); shot("brighter"); back.tap(); XCTAssertFalse(back.waitForExistence(timeout: 1))
+        app.sliders["Exposure"].adjust(toNormalizedSliderPosition: 0.75); let back = app.buttons["Set Exposure back to 0 EV"]; XCTAssertTrue(back.isEnabled); sleep(1); shot("brighter"); back.tap(); sleep(1); shot("back-to-0"); XCTAssertEqual(app.sliders["Exposure"].value as? String, "0 EV"); XCTAssertFalse(back.isEnabled)
         tap("Timer off"); XCTAssertTrue(app.buttons["Timer 3 s"].exists); app.buttons["shutter"].tap(); XCTAssertTrue(app.staticTexts["3 seconds"].waitForExistence(timeout: 2)); shot("timer"); app.buttons["Stop the timer"].firstMatch.tap(); sleep(3); XCTAssertNotEqual(app.buttons["Last photo"].value as? String, "Developing")
         for next in ["Flash auto", "Flash on", "Flash off"] { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Flash'")).firstMatch.tap(); XCTAssertTrue(app.buttons[next].waitForExistence(timeout: 2), next) }
     }

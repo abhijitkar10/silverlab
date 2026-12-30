@@ -40,9 +40,9 @@ jobs:
         run: |
           xcrun xcresulttool export attachments --path test.xcresult --output-path shots || true
           python3 -c "
-          import json, os
+          import json, os, re
           for t in json.load(open('shots/manifest.json')):
-              for a in t['attachments']: os.rename('shots/' + a['exportedFileName'], 'shots/' + a['suggestedHumanReadableName'].split('_')[0] + os.path.splitext(a['exportedFileName'])[1])
+              for a in t['attachments']: os.rename('shots/' + a['exportedFileName'], 'shots/' + re.sub(r'[^\w. -]', '', a['suggestedHumanReadableName'].split('_')[0]) + os.path.splitext(a['exportedFileName'])[1])
           " || true
           cp -R ~/Library/Developer/CoreSimulator/Devices/"$id"/data/Media/DCIM shots/Photos || true
       - uses: actions/upload-artifact@v7
