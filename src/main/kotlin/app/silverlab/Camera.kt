@@ -179,6 +179,7 @@ class Camera(
     private var rawOut: (() -> OutputStream?)? = null
     private var generation = 0
     private var waiting = 0                          // burst frames still to come
+    private var shooting = false                     // from the shutter until its photo is handed over, or given up on
     private val burst = ArrayList<ShortArray>()
     private var onUnfocus = {}
     private val unfocus = Runnable { focus = null; onUnfocus(); repeat() }
@@ -254,7 +255,7 @@ class Camera(
     fun close() { handler.post { shut(); rolling = false } }
 
     private fun shut() {
-        generation++; waiting = 0; burst.clear(); handler.removeCallbacks(unfocus); handler.removeCallbacks(giveUp); handler.removeCallbacks(watch); focus = null; aimed = 0f; flash = false; trying = 0; clearing = false
+        generation++; waiting = 0; shooting = false; burst.clear(); handler.removeCallbacks(unfocus); handler.removeCallbacks(giveUp); handler.removeCallbacks(watch); focus = null; aimed = 0f; flash = false; trying = 0; clearing = false
         session = null; device?.close(); device = null; image?.close(); image = null; result = null; frames.forEach(Image::close); frames.clear(); sights.clear(); photos.clear()
         reader?.let { old -> live.after { old.close() } }; reader = null; phone = null     // it may still be reading a frame
     }
@@ -332,7 +333,7 @@ class Camera(
     /** Takes [frames] photos in a row, or one with [flash]. [deviceTurn] is how far the phone is rotated clockwise; [raw] opens a file for the DNG, or null to skip it. */
     fun shoot(deviceTurn: Int, frames: Int, flash: Boolean, raw: (() -> OutputStream?)?) = handler.post {
         val l = lens; val s = session; if (l == null || s == null) return@post onError("Camera isn't ready yet")
-        turn = upright(l, deviceTurn); rawOut = raw; result = null; image?.close(); image = null; burst.clear(); photos.clear()
+        turn = upright(l, deviceTurn); rawOut = raw; result = null; image?.close(); image = null; burst.clear(); photos.clear(); shooting = true
         handler.removeCallbacks(giveUp); handler.postDelayed(giveUp, 6000)
         if (!flash) return@post take(frames)
         // How bright a flash has to be depends on what it hits, so the phone tries it first and picks the exposure.
@@ -346,12 +347,12 @@ class Camera(
         trying = 0; clearing = true; attempt { session?.stopRepeating() }
     }
     private fun take(frames: Int) {
-        val s = session ?: return; waiting = frames
+        val s = session ?: return; waiting = frames; var first = true
         attempt {
             val q = request(CameraDevice.TEMPLATE_STILL_CAPTURE, reader!!.surface).apply { if (frames > 1 && aimed == 0f) set(CR.CONTROL_AE_LOCK, true); if (finished) { set(CR.JPEG_ORIENTATION, turn); set(CR.JPEG_QUALITY, 97) } }.build()
             s.captureBurst(Collections.nCopies(frames, q), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(s: CameraCaptureSession, q: CR, time: Long, n: Long) { photos += time }
-                override fun onCaptureCompleted(s: CameraCaptureSession, q: CR, r: TotalCaptureResult) { if (result == null) { result = r; finish() } }
+                override fun onCaptureCompleted(s: CameraCaptureSession, q: CR, r: TotalCaptureResult) { if (first) { first = false; result = r; finish() } }       // the others can come after the photo has been handed over
                 override fun onCaptureFailed(s: CameraCaptureSession, q: CR, f: CaptureFailure) { waiting--; finish() }
                 override fun onCaptureBufferLost(s: CameraCaptureSession, q: CR, target: Surface, n: Long) { waiting--; finish() }
             }, handler)
@@ -360,10 +361,10 @@ class Camera(
 
     /** Hands the photo over once every frame has arrived or failed. */
     private fun finish() {
-        if (waiting > 0) return
+        if (waiting > 0 || !shooting) return
         val img = image; val total = result; val l = lens ?: return
-        if (img == null || total == null) { if (handler.hasCallbacks(giveUp)) return; flashed(); image?.close(); image = null; return if (img == null && phone != null && l.raw && ++missed >= 2) onRefused(l, phone != null) else onError("That photo didn't come through") }
-        val lit = flashed(); handler.removeCallbacks(giveUp); image = null; result = null; val rest = burst.toMutableList(); burst.clear()
+        if (img == null || total == null) { if (handler.hasCallbacks(giveUp)) return; shooting = false; flashed(); image?.close(); image = null; return if (img == null && phone != null && l.raw && ++missed >= 2) onRefused(l, phone != null) else onError("That photo didn't come through") }
+        shooting = false; val lit = flashed(); handler.removeCallbacks(giveUp); image = null; result = null; val rest = burst.toMutableList(); burst.clear()
         missed = 0
         try {
             if (img.format == ImageFormat.JPEG) return onPicture(img.planes[0].buffer.let { b -> ByteArray(b.remaining()).also(b::get) }, l)
