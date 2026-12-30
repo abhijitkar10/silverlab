@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- The page may only talk to the site it came from, so a photo has nowhere to go. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Silverlab: film looks for your photos</title>
+<meta name="description" content="Make your photos look like film, an old digital camera or a home movie. Free, in your browser, and your photos never leave your device.">
+<meta name="theme-color" content="#1c1c1e">
+<meta property="og:title" content="Silverlab">
+<meta property="og:description" content="Make your photos look like film, an old digital camera or a home movie. Your photos never leave your device.">
+<meta property="og:image" content="https://abhijitkar10.github.io/silverlab/films.jpg">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="start">
+  <h1>Silverlab</h1>
+  <p class="lead">Make your photos look like film, an old digital camera or a home movie.</p>
+  <div class="ways">
+    <button id="choose" class="main">Choose a photo</button>
+    <button id="take">Take a photo</button>
+    <button id="raw">Open a RAW file</button>
+  </div>
+  <p class="quiet">Your photos stay on this device. Nothing is uploaded.</p>
+  <img src="films.jpg" width="1336" height="650" alt="One photo of the same scene in each of Silverlab's six films">
+  <h2>For the best results</h2>
+  <p>Ordinary photos work, but the phone has already processed them, so very bright and very dark places have less detail left. A RAW photo (a DNG file) still has it, and Silverlab makes the colours from scratch.</p>
+  <p>To get one, shoot RAW in your camera app or another camera app. On an iPhone, save it to Files first, then open it here.</p>
+  <h2>Keep it on your phone</h2>
+  <p>On an iPhone, tap Share in Safari, then <b>Add to Home Screen</b>. In Chrome on Android, open the menu and tap <b>Add to Home screen</b>. After that it works without internet too.</p>
+  <p>The <a href="https://github.com/abhijitkar10/silverlab#download">Android app</a> does more: its camera shows the look live, takes RAW photos and records video.</p>
+  <footer><a href="https://github.com/abhijitkar10/silverlab">Code</a> <a href="https://github.com/abhijitkar10/silverlab/issues">Report a problem</a> <a href="licences.txt">Licences and photo credits</a></footer>
+</main>
+
+<main id="edit" hidden>
+  <header><button id="close">Close</button><span id="busy" role="status"></span><button id="compare">Compare</button></header>
+  <div id="stage"><canvas id="photo" role="img" aria-label="Your photo"></canvas></div>
+  <section id="panel">
+    <div class="tabs"><button id="tab-film" aria-pressed="true">Film</button><button id="tab-edit" aria-pressed="false">Auto edit</button></div>
+    <div id="film-tools">
+      <label class="slide"><span>Exposure</span><input id="ev" type="range" min="-2" max="2" step="0.1" value="0"><output id="ev-says">0 EV</output></label>
+      <div id="films" class="strip" role="group" aria-label="Looks"></div>
+      <p id="tip" class="quiet"></p>
+    </div>
+    <div id="edit-tools" hidden>
+      <label class="slide"><span>Strength</span><input id="strength" type="range" min="0" max="100" step="1" value="100"><output id="strength-says">100%</output></label>
+      <div id="grades" class="strip" role="group" aria-label="Edits"></div>
+      <label class="tick"><input id="people" type="checkbox"> There are people in this photo</label>
+    </div>
+    <div class="ways"><button id="save" class="main" disabled>Save photo</button><button id="share" hidden>Share</button></div>
+  </section>
+</main>
+
+<dialog id="proofs" aria-label="Compare looks"><header><button id="proofs-close">Close</button><span>Tap one to use it</span></header><div id="grid"></div></dialog>
+<p id="says" role="alert" hidden></p>
+<input id="pick" type="file" accept="image/*" hidden><input id="snap" type="file" accept="image/*" capture="environment" hidden><input id="pick-raw" type="file" hidden><input id="pick-lut" type="file" hidden>
+<noscript>Silverlab needs JavaScript to develop photos on your device.</noscript>
+</body>
+</html>

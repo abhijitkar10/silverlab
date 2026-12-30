@@ -13,7 +13,7 @@ struct Golden {
         func text(_ n: Int) -> String { defer { at += n }; return String(decoding: file[at..<at + n], as: UTF8.self) }
         while at < file.count {
             let name = text(int(2)), kind = int(1), count = int(4), every = int(4), n = (count + every - 1) / every
-            let e: Entry = switch kind { case 0: .colours((0..<n * 3).map { _ in UInt8(int(1)) }); case 1: .numbers((0..<n).map { _ in Float(bitPattern: UInt32(int(4))) }); case 2: .sensor((0..<n).map { _ in UInt16(int(2)) }); default: .text(text(n)) }
+            let e: Entry = switch kind { case 0: .colours((0..<n * 3).map { _ in UInt8(int(1)) }); case 1: .numbers((0..<n).map { _ in Float(bitPattern: UInt32(truncatingIfNeeded: int(4))) }); case 2: .sensor((0..<n).map { _ in UInt16(int(2)) }); default: .text(text(n)) }
             entries[(kind == 3 ? "text " : "") + name] = (e, count, every)
         }
     }

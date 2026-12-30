@@ -3,7 +3,8 @@ import Foundation
 /// The random numbers of java.util.SplittableRandom, so that grain falls in the same places as on Android.
 struct SplittableRandom {
     private var seed: UInt64
-    init(_ seed: Int) { self.seed = UInt64(bitPattern: Int64(seed)) }
+    init(_ seed: Int) { self.init(Int64(seed)) }
+    init(_ seed: Int64) { self.seed = UInt64(bitPattern: seed) }
     private mutating func next() -> UInt64 { seed &+= 0x9e3779b97f4a7c15; return seed }
     mutating func nextInt() -> Int32 {
         var z = next(); z = (z ^ z >> 33) &* 0x62a9d9ed799705f5; return Int32(truncatingIfNeeded: ((z ^ z >> 28) &* 0xcb24d0a5c88c35b3) >> 32)
@@ -350,7 +351,7 @@ enum Engine {
             strips(h, 64) { y0, y1 in
                 var rgb = f.rows(y0: y0, y1: y1)
                 // Each 64x64 block reads the crystal patches from its own random place, so nothing repeats.
-                var r = SplittableRandom(seed &* 1_000_003 &+ y0); let places = Plane<Int>((w / 64 + 1) * n * 3), at = places.p; for i in 0..<places.count { at[i] = Int(r.nextInt()) }
+                var r = SplittableRandom(Int64(seed) &* 1_000_003 &+ Int64(y0)); let places = Plane<Int>((w / 64 + 1) * n * 3), at = places.p; for i in 0..<places.count { at[i] = Int(r.nextInt()) }
                 let lines = Lines(maps, gw, gh), line = lines.p, stride = gw + 1
                 let small = Plane<Float>(9), x = small.p, noise = x + 3, e = x + 6; defer { withExtendedLifetime((small, places, lines)) {} }
                 rgb.withUnsafeMutableBufferPointer { rgb in let rgb = rgb.baseAddress!
@@ -393,7 +394,7 @@ enum Engine {
     private static func reach(_ d: Float, _ s: Float) -> Int { max(0, nearest(d * s / 1.106 / 2 - 0.5)) }
 
     /// One line of tape noise, streaky because tape can't change quickly along a line: brightness, then two colours.
-    private static func streaks(_ t: Tape, _ s: Float, _ n: Int, _ seed: Int) -> [[Float]] {
+    private static func streaks(_ t: Tape, _ s: Float, _ n: Int, _ seed: Int64) -> [[Float]] {
         var rng = SplittableRandom(seed)
         return (0..<3).map { c in
             var a = (0..<n).map { _ in let r = Float((-2 * log(1 - rng.nextDouble())).squareRoot()); return r * Float(cos(2 * .pi * rng.nextDouble())) }
@@ -404,7 +405,7 @@ enum Engine {
     /// A patch of a film's crystals, or of a tape's noise, for pictures `width` across.
     static func speckles(film: Film, width: Int) -> [[Float]] {
         guard let t = film.digital?.tape else { return Grain(film, film.frameUm / Float(width)).tiles.map(\.array) }
-        let s = Float(width) / 720, size = Grain.N, lines = nearest(Float(size) / s), rows = (0..<lines).map { streaks(t, s, size, $0 + 1) }
+        let s = Float(width) / 720, size = Grain.N, lines = nearest(Float(size) / s), rows = (0..<lines).map { streaks(t, s, size, Int64($0 + 1)) }
         return (0..<3).map { c in (0..<size * size).map { i in
             let v = Float(i / size) / s, k = Int(v), f = v - Float(k); return rows[k % lines][c][i % size] * (1 - f) + rows[(k + 1) % lines][c][i % size] * f
         } }
@@ -421,7 +422,7 @@ enum Engine {
                     y[i] = 0.299 * r + 0.587 * g + 0.114 * b; u[i] = b - y[i]; v[i] = r - y[i] }
                 smooth(&y, reach(t.soft, s)); smooth(&u, reach(t.smear, s)); smooth(&v, reach(t.smear, s))
                 let row = Float(l) / s, k = Int(row), f = row - Float(k)
-                if k != at { above = k == at + 1 && at >= 0 ? below : streaks(t, s, n, seed &* 100_003 &+ k); below = streaks(t, s, n, seed &* 100_003 &+ k + 1); at = k }
+                if k != at { above = k == at + 1 && at >= 0 ? below : streaks(t, s, n, Int64(seed) &* 100_003 &+ Int64(k)); below = streaks(t, s, n, Int64(seed) &* 100_003 &+ Int64(k + 1)); at = k }
                 let shift = nearest(t.sway * s * (sin(row * 0.045 + Float(seed % 7)) + 0.25 * (above[0][0] * (1 - f) + below[0][0] * f) / t.noise))
                 let late = nearest(t.late * s), out = nearest(t.soft * s)
                 for i in 0..<n {

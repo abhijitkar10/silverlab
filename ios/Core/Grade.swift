@@ -18,7 +18,7 @@ final class Scene {
     /// Brightness (0 to 1, as on screen) that nearly everything is above, and below.
     let low: Float, high: Float
     init(pixels: [UInt32], f: Frame, people: Bool) {
-        let size = min(pixels.count, 4000), n = Float(size); sample = (0..<size).map { pixels[$0 * pixels.count / size] }; self.people = people
+        let size = min(pixels.count, 4000), n = Float(size); sample = (0..<size).map { pixels[Int(Int64($0) * Int64(pixels.count) / Int64(size))] }; self.people = people
         var w: Float = 0, g: Float = 0, b: Float = 0, c: [Float] = [], l: [Float] = []
         for p in sample {
             var lab = unpack(p); l.append(luma(lab)); lab = toLab(lab); let chroma = hypot(lab[1], lab[2]); c.append(chroma)

@@ -1,7 +1,8 @@
 # Installing Silverlab
 
 - [Android](#android): about a minute, on the phone itself
-- [iPhone](#iphone): an early test version, and you need a computer
+- [iPhone](#iphone): use the website, with nothing to install
+- [iPhone app](#iphone-app): an early test version, and you need a computer
 
 Silverlab is free, has no ads and needs no account of its own.
 
@@ -28,6 +29,15 @@ You need Android 11 or newer.
 | It says the phone doesn't share RAW | The app still works. It starts from the phone's own picture for that lens. |
 
 ## iPhone
+
+1. Open **[abhijitkar10.github.io/silverlab](https://abhijitkar10.github.io/silverlab/)** in Safari.
+2. Tap **Choose a photo** or **Take a photo**, pick a look, then tap **Save photo** and **Save Image**.
+3. To keep it like an app, tap Share in Safari, then **Add to Home Screen**. It then works without internet too.
+
+Photos never leave the iPhone. Safari only gives websites the finished photo, not what the sensor saw, so very bright and very dark places
+keep less detail. For the best quality, take a RAW photo, save it to Files, and use **Open a RAW file**.
+
+## iPhone app
 
 **Nobody has tried this on a real iPhone yet,** so it may crash or get colours wrong. It takes photos only. You need iOS 17 or
 newer, a Windows PC or a Mac, a cable, and an Apple account (a free one works).

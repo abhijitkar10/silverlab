@@ -1,6 +1,10 @@
 import Foundation
+#if canImport(ImageIO)
 import ImageIO
 import os
+#else
+import SilverJxl          // browsers can't unpack more than 8 bits themselves, so web/engine brings libjxl
+#endif
 
 /**
  Reads RAW photos (DNG files) from any phone: what the sensor saw, or the merged RAW that phones make from several shots;
@@ -23,28 +27,30 @@ enum Dng {
     private static let LAMPS = [3, 17, 24]
     private static let SIZE = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8]
 
-    /// Kotlin's toInt: whole numbers only, and never too big.
-    private static func whole(_ v: Double) -> Int { v.isNaN ? 0 : Int(min(max(v, -2147483648), 2147483647)) }
+    /// Whole numbers only, and never so big that adding two of them is too much for a browser, which counts in 32 bits. No real file has them.
+    private static func whole(_ v: Double) -> Int { v.isNaN ? 0 : Int(min(max(v, -536870912), 536870912)) }
     private static func whole(_ v: Float) -> Int { whole(Double(v)) }
 
     /// The bytes of a file, never read past their end.
     private struct Bytes {
         let b: UnsafeRawBufferPointer, little: Bool
         func number<T: FixedWidthInteger>(_ at: Int, as: T.Type) throws -> T {
-            guard at >= 0 && at + MemoryLayout<T>.size <= b.count else { throw Damaged() }
+            guard at >= 0 && at <= b.count - MemoryLayout<T>.size else { throw Damaged() }
             let v = b.loadUnaligned(fromByteOffset: at, as: T.self); return little ? T(littleEndian: v) : T(bigEndian: v)
         }
         func u16(_ at: Int) throws -> Int { Int(try number(at, as: UInt16.self)) }
-        func u32(_ at: Int) throws -> Int { Int(try number(at, as: UInt32.self)) }
-        func part(_ at: Int, _ count: Int) throws -> UnsafeRawBufferPointer { guard at >= 0 && count >= 0 && at < b.count else { throw Damaged() }; return .init(rebasing: b[at..<min(b.count, at + count)]) }
+        func u32(_ at: Int) throws -> Int { try whole(try number(at, as: UInt32.self)) }
+        /// Browsers count in 32 bits, and no real file needs more.
+        private func whole(_ v: UInt32) throws -> Int { guard v < 1 << 30 else { throw Damaged() }; return Int(v) }
+        func part(_ at: Int, _ count: Int) throws -> UnsafeRawBufferPointer { guard at >= 0 && count >= 0 && at < b.count else { throw Damaged() }; return .init(rebasing: b[at..<at + min(b.count - at, count)]) }
     }
     private struct Tag {
         let type: Int, count: Int, at: Int, file: Bytes
         func value(_ i: Int = 0) throws -> Double {
-            let p = at + i * SIZE[type]; func signed(_ at: Int) throws -> Double { Double(try file.number(at, as: Int32.self)) }
+            let p = at + i * SIZE[type]; func signed(_ at: Int) throws -> Double { Double(try file.number(at, as: Int32.self)) }; func unsigned(_ at: Int) throws -> Double { Double(try file.number(at, as: UInt32.self)) }
             switch type {
-            case 3: return Double(try file.u16(p)); case 4: return Double(try file.u32(p)); case 9: return try signed(p)
-            case 5: return Double(try file.u32(p)) / Double(try file.u32(p + 4)); case 10: return try signed(p) / signed(p + 4)
+            case 3: return Double(try file.u16(p)); case 4: return try unsigned(p); case 9: return try signed(p)
+            case 5: return try unsigned(p) / unsigned(p + 4); case 10: return try signed(p) / signed(p + 4)
             case 11: return Double(Float(bitPattern: try file.number(p, as: UInt32.self))); case 12: return Double(bitPattern: try file.number(p, as: UInt64.self))
             case 8: return Double(try file.number(p, as: Int16.self)); default: return Double(try file.number(p, as: UInt8.self))
             }
@@ -54,7 +60,7 @@ enum Dng {
     }
     private typealias Folder = [Int: Tag]
     private static func folder(_ f: Bytes, _ at: Int) throws -> Folder {
-        var tags = Folder(); for i in 0..<(try f.u16(at)) { let p = at + 2 + i * 12, t = try f.u16(p + 2), type = t == 13 ? 4 : min(t, 12), n = try f.u32(p + 4); if n == 0 { continue }      // iPhones write some tags with nothing in them
+        var tags = Folder(); for i in 0..<(try f.u16(at)) { let p = at + 2 + i * 12, t = try f.u16(p + 2), type = t == 13 ? 4 : min(t, 12), long = try f.number(p + 4, as: UInt32.self); if long == 0 || long > 1 << 26 { continue }; let n = Int(long)      // iPhones write some tags with nothing in them
             tags[try f.u16(p)] = Tag(type: type, count: n, at: SIZE[type] * n <= 4 ? p + 8 : try f.u32(p + 8), file: f) }
         return tags
     }
@@ -67,7 +73,7 @@ enum Dng {
         guard b.b[0] == b.b[1], try b.u16(2) == 42 else { return nil }
         let root = try folder(b, try b.u32(4)); var folders = [root]
         if let t = root[330] { for i in 0..<min(t.count, 8) { folders.append(try folder(b, whole(try t.value(i)))) } }
-        func area(_ f: Folder) throws -> Int { try int(f, 256) * int(f, 257) }
+        func area(_ f: Folder) throws -> Double { try Double(int(f, 256)) * Double(int(f, 257)) }
         guard let raw = try folders.filter({ try CFA...LINEAR ~= int($0, 262) && int($0, 254) & 1 == 0 }).max(by: { try area($0) < area($1) }) else { return nil }
         let w = try int(raw, 256), h = try int(raw, 257), kind = try int(raw, 262), full = kind == LINEAR, n = try int(raw, 277, 1), bits = try int(raw, 258, 16), packing = try int(raw, 259, 1)
         guard 64...20000 ~= w && 64...20000 ~= h && (full || kind == CFA) && n == (full ? 3 : 1) && 8...16 ~= bits, [PLAIN, JPEG, JXL].contains(packing), try int(raw, 339, 1) != 3 && int(raw, 284, 1) == 1 else { return nil }
@@ -96,16 +102,16 @@ enum Dng {
                 let to = data + ((y - top) / cell / k * cell + (y - top) % cell) * outW * n, small = down
                 lock.withLock { for x in a..<e { let o = to + ((x - left) / cell / k * cell + (x - left) % cell) * n, i = row + (x - x0) * n; for c in 0..<n { o[c] &+= min(i[c], most) >> small } } }
             }
-            DispatchQueue.concurrentPerform(iterations: min(starts.count, across * ((h + th - 1) / th))) { i in
+            strips(min(starts.count, across * ((h + th - 1) / th)), 1) { i, _ in
                 do {
                     let x0 = i % across * tw, y0 = i / across * th, tall = min(th, h - y0), part = try b.part(whole(try starts.value(i)), whole(try sizes.value(i))); var y = y0
                     if packing == JPEG { try Ljpeg.read(part, wide: tw * n, tall: tall) { put(x0, y, $0); y += 1 } }
-                    else if packing == JXL { try jxl(part, wide: tw, tall: tall, n) { put(x0, y, $0); y += 1 } }
+                    else if packing == JXL { try jxl(part, wide: tw, tall: tall, of: tiled ? th : tall, n) { put(x0, y, $0); y += 1 } }
                     else {
                         let row = Plane<UInt16>(tw * n), length = (tw * n * bits + 7) / 8
                         for r in 0..<min(tall, part.count / length) { let bytes = part.baseAddress! + r * length
                             if bits == 16 { for x in 0..<tw * n { let v = bytes.loadUnaligned(fromByteOffset: x * 2, as: UInt16.self); row[x] = b.little ? UInt16(littleEndian: v) : UInt16(bigEndian: v) } }
-                            else { let mask: Int = 1 << bits - 1; var pool = 0, have = 0, p = 0; for x in 0..<tw * n { while have < bits { let next = Int(bytes.load(fromByteOffset: p, as: UInt8.self)); pool = (pool << 8 | next) & 0xffffffff; p += 1; have += 8 }; have -= bits; row[x] = UInt16(pool >> have & mask) } }
+                            else { let mask: Int = 1 << bits - 1; var pool = 0, have = 0, p = 0; for x in 0..<tw * n { while have < bits { let next = Int(bytes.load(fromByteOffset: p, as: UInt8.self)); pool = (pool << 8 | next) & 0xffffff; p += 1; have += 8 }; have -= bits; row[x] = UInt16(pool >> have & mask) } }
                             put(x0, y0 + r, row.p)
                         }
                     }
@@ -142,9 +148,13 @@ enum Dng {
         return f
     }
 
-    /// Unpacks a tile of JPEG XL with the system's own reader, `wide` pixels of `n` numbers at a time. It hands back what was stored, without
+    /// Unpacks a tile of JPEG XL with the system's own reader (libjxl in a browser), `wide` pixels of `n` numbers at a time. It hands back what was stored, without
     /// touching the colours, but stretched to fill 8, 10 or 16 bits.
-    private static func jxl(_ file: UnsafeRawBufferPointer, wide: Int, tall: Int, _ n: Int, row: (UnsafeMutablePointer<UInt16>) -> Void) throws {
+    private static func jxl(_ file: UnsafeRawBufferPointer, wide: Int, tall: Int, of full: Int, _ n: Int, row: (UnsafeMutablePointer<UInt16>) -> Void) throws {
+        #if os(WASI)
+        guard let all = unpackJxl(file.bindMemory(to: UInt8.self).baseAddress!, file.count, UInt32(wide), UInt32(full), UInt32(n)) else { throw Damaged() }; defer { free(all) }
+        for y in 0..<tall { row(all + y * wide * n) }
+        #else
         guard let source = CGImageSourceCreateWithData(Data(file) as CFData, nil), CGImageSourceGetType(source) as String? == "public.jpeg-xl",
               let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any], let bits = about[kCGImagePropertyDepth] as? Int, 1...16 ~= bits, let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == wide && image.height >= tall,
               image.colorSpace?.numberOfComponents == n, !image.bitmapInfo.contains(.floatComponents), let data = image.dataProvider?.data as Data?, data.count >= image.bytesPerRow * image.height - (image.bytesPerRow - (wide * image.bitsPerPixel + 7) / 8) else { throw Damaged() }
@@ -161,6 +171,7 @@ enum Dng {
             } }
             row(out.p)
         } }
+        #endif
     }
 
     /// Where the sensor really stops. Some iPhones say 4095 but never get past about 3570, which would turn a white sky pink. It shows as

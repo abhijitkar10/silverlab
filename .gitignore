@@ -10,3 +10,4 @@ local.properties
 *.keystore
 .DS_Store
 .cxx/
+web/site/engine.wasm

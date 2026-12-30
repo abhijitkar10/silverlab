@@ -4,6 +4,7 @@ import Foundation
 /// Whole numbers of any size, in the order a file wants them.
 private struct Writer {
     var bytes: [UInt8]; let little: Bool
+    mutating func put(_ at: Int, _ v: Double) { for i in 0..<8 { bytes[at + i] = UInt8(truncatingIfNeeded: v.bitPattern >> UInt64((little ? i : 7 - i) * 8)) } }
     mutating func put(_ at: Int, _ v: Int, _ size: Int) { for i in 0..<size { bytes[at + i] = UInt8(truncatingIfNeeded: v >> ((little ? i : size - 1 - i) * 8)) } }
 }
 
@@ -32,7 +33,7 @@ private func ljpeg(_ v: [Int], _ w: Int, _ n: Int, _ guess: Int, every: Int = 0)
     put(0xff, 0xc4, 0, 19 + 16, 0, 0, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0); for i in 0..<16 { put(i) }     // sizes 0 to 14 take 5 bits, 15 takes 13
     if every > 0 { put(0xff, 0xdd, 0, 4, (every * w) >> 8, every * w) }
     put(0xff, 0xda, 0, 6 + 2 * n, n); for i in 0..<n { put(i, 0) }; put(guess, 0, 0)
-    var pool = 0, have = 0; func bits(_ x: Int, _ count: Int) { pool = (pool << count | x & (1 << count - 1)) & 0xffffffffff; have += count; while have >= 8 { have -= 8; let b = pool >> have & 255; put(b); if b == 255 { put(0) } } }
+    var pool = 0, have = 0; func bits(_ x: Int, _ count: Int) { pool = (pool << count | x & (1 << count - 1)) & 0xffffff; have += count; while have >= 8 { have -= 8; let b = pool >> have & 255; put(b); if b == 255 { put(0) } } }
     for y in 0..<h {
         let fresh = y == 0 || every > 0 && y % every == 0; if fresh && y > 0 { if have > 0 { bits(-1, 8 - have) }; put(0xff, 0xd0 + (y / every - 1) % 8) }
         for x in 0..<w { for c in 0..<n {
@@ -67,7 +68,7 @@ func files(_ folder: String) {
         check(numbers(Dng.read(file: dng(packing: 52546, n: n, bits: said, rows: 64, tiles: [tile]))) == want, "\(name) in JPEG XL is read wrong") }
     // A lens map that leaves light alone at the left edge and triples it at the right.
     var map = Writer(bytes: [UInt8](repeating: 0, count: 104), little: false); for (at, x) in [(0, 1), (4, 9), (16, 84), (20, 0), (28, 64), (32, 80), (40, 1), (44, 1), (48, 1), (52, 1), (56, 2), (92, 1)] { map.put(at, x, 4) }
-    map.put(60, Int(bitPattern: UInt(1.0.bitPattern)), 8); map.put(68, Int(bitPattern: UInt(1.0.bitPattern)), 8); map.put(96, Int(Float(1).bitPattern), 4); map.put(100, Int(Float(3).bitPattern), 4)
+    map.put(60, 1.0); map.put(68, 1.0); map.put(96, Int(Float(1).bitPattern), 4); map.put(100, Int(Float(3).bitPattern), 4)
     let evened = numbers(Dng.read(file: dng(rows: 64, tiles: [plain(mosaic)], maps: map.bytes)))
     check(evened.count == mosaic.count && evened.indices.allSatisfy { i in let far = (Double(i % 80) + 0.5) / 80, want = Double(mosaic[i] - 64) * (1 + 2 * far) + 64; return abs(Double(evened[i]) - max(0, min(1023, want))) <= 0.51 }, "the lens map is used wrong")
     // What some phones write: tags with nothing in them, shuffled rows, and how they balanced colours without how this phone differs from its model.
@@ -80,7 +81,7 @@ func files(_ folder: String) {
     let ours = grey(nil), moved = grey([ours[0] * 4, 2, ours[2] * 2]); check(grey([ours[0] * 2.6, 2, ours[2] * 2]) == ours && abs(moved[0] - ours[0] * 2) < 1e-5 && moved[1] == 1 && abs(moved[2] - ours[2]) < 1e-5, "the phone's white balance is used wrong")
     // Opcode 3: the corners get twice the light, and the middle keeps its own. Opcodes 7 and 8 would change colours, so they're refused.
     var bend = Writer(bytes: [UInt8](repeating: 0, count: 76), little: false); for (at, x) in [(0, 1), (4, 3), (8, 0x01030000), (16, 56)] { bend.put(at, x, 4) }
-    for (i, x) in [1, 0, 0, 0, 0, 0.5, 0.5].enumerated() { bend.put(20 + i * 8, Int(bitPattern: UInt(x.bitPattern)), 8) }
+    for (i, x) in [1, 0, 0, 0, 0, 0.5, 0.5].enumerated() { bend.put(20 + i * 8, x) }
     let lit = numbers(Dng.read(file: dng(tiles: halves, corners: bend.bytes))); func gain(_ x: Int, _ y: Int) -> Double { let i = y * 80 + x; return Double(lit[i] - 64) / Double(mosaic[i] - 64) }
     check(lit.count == mosaic.count && abs(gain(40, 32) - 1) < 0.01 && abs(gain(79, 1) - 2) < 0.15 && abs(gain(60, 32) - 1 - 20.5 * 20.5 / 2624) < 0.02, "an iPhone's corners are evened out wrong")
     for id: UInt8 in [7, 8] { check(Dng.read(file: dng(tiles: halves, maps: [0, 0, 0, 1, 0, 0, 0, id] + [UInt8](repeating: 0, count: 12))) == nil, "values on a curve were accepted") }
@@ -100,7 +101,7 @@ func files(_ folder: String) {
     func refuses(_ why: String, _ lines: [String]) { do { _ = try Lut.read(lines: lines); check(false, "a LUT that \(why) was accepted") } catch { check(error.localizedDescription.contains(why), "\(error.localizedDescription) should say \(why)") } }
     refuses("3D", ["LUT_1D_SIZE 16", "0 0 0"]); refuses("incomplete", cube(5, rows: 100)); refuses("damaged", cube(2, rows: 7) + ["0.1 nan 0.2"]); refuses("isn't a LUT", ["hello"]); refuses("isn't a LUT", []); refuses("isn't a LUT", cube(2, rows: 9))
     refuses("size", ["LUT_3D_SIZE 100000"]); refuses("video", cube(2, head: "DOMAIN_MAX 4 4 4"))
-    let px = (0..<5000).map { i -> UInt32 in let r = i * 7 % 256, g = i * 13 % 256, b = i * 29 % 256; return UInt32(0xff000000 | r << 16 | g << 8 | b) }
+    let px = (0..<5000).map { i -> UInt32 in let r = i * 7 % 256, g = i * 13 % 256, b = i * 29 % 256; return 0xff000000 | UInt32(r << 16 | g << 8 | b) }
     for lut in [Lut.bake { _ in }, try! Lut.read(lines: cube(2)), try! Lut.read(lines: cube(17).joined(separator: "\r\n").split(whereSeparator: \.isNewline))] { var p = px; lut.apply(px: &p); check(p == px, "a LUT that changes nothing changed something") }
 
     // Small things

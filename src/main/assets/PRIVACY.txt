@@ -1,5 +1,5 @@
 Silverlab privacy policy
-30 December 2026
+31 December 2026
 
 In short
 Silverlab doesn't collect or share any data. Your photos, videos and sound stay on your phone unless you share them yourself. There are no accounts, ads or tracking tools. On Android, the app doesn't have permission to use the internet, so it can't send anything.
@@ -10,6 +10,9 @@ Microphone: to record sound with your videos, only while you are recording. If y
 Photos and videos: the app saves what you make to your phone's photo library. It opens other pictures only when you choose them or share them to Silverlab.
 Faces: the app checks how many faces are in view, to suggest films and poses, and whether a photo has people in it, to choose its light. This happens on your phone. It doesn't recognise who anyone is, and it doesn't save face data.
 Notifications: to show progress while a video is being developed. You can say no.
+
+The website
+Silverlab's website develops photos inside your browser, and never uploads them. It has no cookies or tracking. It keeps a copy of itself in your browser, so it works offline, and remembers the last film you used. GitHub hosts the site and may log visits, such as your IP address, under its own privacy policy.
 
 What is saved on your phone
 Finished photos and videos. Photos include the phone's make and model, the date and time, camera settings such as shutter speed, and the film you used. Silverlab doesn't ask for your location or add it. When it develops a photo you already had, it leaves any location out of the new copy.

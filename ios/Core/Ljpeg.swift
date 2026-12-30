@@ -27,14 +27,14 @@ struct Ljpeg {
     } }
     @inline(__always) private mutating func step(_ c: Codes) -> Int {
         if have < 32 { fill() }
-        let v = c.fast[Int(bits >> UInt64(have - Ljpeg.FAST)) & (1 << Ljpeg.FAST - 1)], size: Int
+        let v = c.fast[Int(truncatingIfNeeded: bits >> UInt64(have - Ljpeg.FAST)) & (1 << Ljpeg.FAST - 1)], size: Int
         if v != 0 { have -= v >> 8; size = v & 255 } else {
-            let peek = Int(bits >> UInt64(have - 16)) & 0xffff; var len = Ljpeg.FAST + 1; while peek >= c.end[len] { len += 1 }
+            let peek = Int(truncatingIfNeeded: bits >> UInt64(have - 16)) & 0xffff; var len = Ljpeg.FAST + 1; while peek >= c.end[len] { len += 1 }
             let i = peek >> max(0, 16 - len) + c.shift[len]; if len > 16 || i < 0 || i >= c.sizes.count { broken = true; return 0 }
             have -= len; size = c.sizes[i]
         }
         if size == 0 { return 0 }; if size >= 16 { return 32768 }
-        have -= size; let x = Int(bits >> UInt64(have)) & (1 << size - 1); return x < 1 << (size - 1) ? x - 1 << size + 1 : x
+        have -= size; let x = Int(truncatingIfNeeded: bits >> UInt64(have)) & (1 << size - 1); return x < 1 << (size - 1) ? x - 1 << size + 1 : x
     }
 
     private mutating func decode(_ wide: Int, _ tall: Int, _ row: (UnsafeMutablePointer<UInt16>) -> Void) throws {

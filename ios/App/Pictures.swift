@@ -16,27 +16,11 @@ func pixels(_ image: CGImage, _ w: Int, _ h: Int) -> [UInt32] {
 }
 
 /**
- Turns a developed photo the right way up, shrinking it if its long edge is over `size`. `bend` says where a point of the picture, 0 to 1
- from its top left, comes from.
- ponytail: this bends the finished photo, so a camcorder's scan lines curve with it. Bend the scene before the look if that shows.
+ Turns a developed photo the right way up, shrinking it if its long edge is over `size`. `bend` is as in `straight`.
  */
 func upright(_ px: [UInt32], _ w: Int, _ h: Int, turn: Int, size: Int = .max, bend: ((Float, Float) -> (Float, Float))? = nil) -> CGImage {
     var flat = px
-    if let bend {
-        // Worked out on a 64 x 48 grid, and in straight steps between.
-        let spots = (0..<65 * 49).map { i in let p = bend(Float(i % 65) / 64, Float(i / 65) / 48); return SIMD2(p.0 * Float(w) - 0.5, p.1 * Float(h) - 0.5) }
-        px.withUnsafeBufferPointer { px in flat.withUnsafeMutableBufferPointer { out in let px = px.baseAddress!, out = out.baseAddress!
-            func part(_ v: UInt32) -> SIMD3<Float> { SIMD3(Float(v >> 16 & 255), Float(v >> 8 & 255), Float(v & 255)) }
-            strips(h, 32) { y0, y1 in for y in y0..<y1 { let gy = (Float(y) + 0.5) / Float(h) * 48, j = min(Int(gy), 47), fy = gy - Float(j)
-                for x in 0..<w { let gx = (Float(x) + 0.5) / Float(w) * 64, i = min(Int(gx), 63), fx = gx - Float(i), k = j * 65 + i
-                    let p = (spots[k] * (1 - fx) + spots[k + 1] * fx) * (1 - fy) + (spots[k + 65] * (1 - fx) + spots[k + 66] * fx) * fy
-                    let sx = clamp(p.x, 0, Float(w - 1)), sy = clamp(p.y, 0, Float(h - 1)), a = min(Int(sx), w - 2), b = min(Int(sy), h - 2), u = sx - Float(a), v = sy - Float(b), at = b * w + a
-                    let c = (part(px[at]) * (1 - u) + part(px[at + 1]) * u) * (1 - v) + (part(px[at + w]) * (1 - u) + part(px[at + w + 1]) * u) * v + 0.5
-                    out[y * w + x] = 0xff000000 | UInt32(c.x) << 16 | UInt32(c.y) << 8 | UInt32(c.z)
-                }
-            } }
-        } }
-    }
+    if let bend { flat = straight(px, w, h, bend: bend) }
     let k = min(1, Double(size) / Double(max(w, h))), tw = Int((Double(w) * k).rounded()), th = Int((Double(h) * k).rounded()), side = turn % 180 != 0; if turn == 0 && k == 1 { return picture(flat, w, h) }
     let c = CGContext(data: nil, width: side ? th : tw, height: side ? tw : th, bitsPerComponent: 8, bytesPerRow: 0, space: SRGB, bitmapInfo: INK)!; c.interpolationQuality = .high
     c.translateBy(x: CGFloat(c.width) / 2, y: CGFloat(c.height) / 2); c.rotate(by: -CGFloat(turn) * .pi / 180)

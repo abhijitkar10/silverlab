@@ -4,9 +4,15 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
 An Android camera that takes RAW photos and records video that look like film, an early 2000s digital camera or an old
-camcorder. There's an early [iPhone version](#iphone) too, for photos only. Everything happens on the phone: no account, no internet, no ads ([privacy](src/main/assets/PRIVACY.txt)).
+camcorder. There's a [website](https://abhijitkar10.github.io/silverlab/) for iPhones and computers, and an early [iPhone app](#iphone). Everything happens on your own device: no account, no internet, no ads ([privacy](src/main/assets/PRIVACY.txt)).
 
 ![One photo developed on the six films](docs/films.jpg)
+
+## Use it without installing
+
+**[Open Silverlab in your browser](https://abhijitkar10.github.io/silverlab/)**, on an iPhone, an Android phone or a computer. Choose or take a photo, or open a
+RAW file, pick a look and save. Your photos stay on your device. It has the same looks and Auto edit as the app, but no live camera, video,
+poses or merging of several shots.
 
 ## Download
 
@@ -16,8 +22,8 @@ camcorder. There's an early [iPhone version](#iphone) too, for photos only. Ever
 2. If Android asks, allow your browser to install apps.
 3. Tap **Install**, open Silverlab and allow the camera.
 
-**iPhone, early test version: [Download Silverlab for iPhone](https://github.com/abhijitkar10/silverlab/releases/latest/download/Silverlab-iPhone.ipa)** (2 MB).
-You need a computer to put it on the iPhone, and nobody has tried it on a real one yet. [Follow these steps](INSTALL.md#iphone).
+**iPhone:** the [website](https://abhijitkar10.github.io/silverlab/) is the easy way. **There's also an early test app: [Download Silverlab for iPhone](https://github.com/abhijitkar10/silverlab/releases/latest/download/Silverlab-iPhone.ipa)** (2 MB).
+You need a computer to put it on the iPhone, and nobody has tried it on a real one yet. [Follow these steps](INSTALL.md#iphone-app).
 
 **Stuck?** The [install guide](INSTALL.md) has every step, and what to do if your phone blocks it.
 
@@ -54,7 +60,7 @@ any other phone are welcome in [Issues](https://github.com/abhijitkar10/silverla
 The iPhone version has the same looks, poses and Auto edit, and starts from RAW photos too. It needs iOS 17, and has no video or
 photo browser yet. **It has never run on a real iPhone**, only in Apple's simulator, so expect problems.
 
-The [install guide](INSTALL.md#iphone) shows how to put it on an iPhone. If you try it, please say how it went in
+The [install guide](INSTALL.md#iphone-app) shows how to put it on an iPhone. If you try it, please say how it went in
 [Issues](https://github.com/abhijitkar10/silverlab/issues).
 
 ## Using it
@@ -293,6 +299,7 @@ If you share your own version, use your own key and change `applicationId` in `b
 | `Dng.kt`, `Ljpeg.kt`, `jxl.cpp`, `Frame.kt` | Reading RAW files and sensor data |
 | `Camera.kt`, `MainActivity.kt` | The camera and the screens |
 | `ios/` | The iPhone app, in Swift. It has its own copy of the looks and the engine |
+| `web/` | The [website](web/README.md), which runs the iPhone app's engine |
 
 To add a film, copy one in `Films.kt`, change its numbers, then add it to `FILMS` and give it a row in `SHOTS`. The
 picker, viewfinder, Compare and guide pick it up from there, and the tests check that grey stays grey.
@@ -329,7 +336,7 @@ The example photos, and the ones the digicams were fitted to, are public domain 
 Five of the edit styles started from [Remotion's LUT recipes](https://github.com/remotion-dev/remotion/tree/main/packages/luts)
 by Jonny Burger, also MIT ([notice](src/main/assets/NOTICE.txt)).
 
-On Android, JPEG XL files are read by [libjxl](https://github.com/libjxl/libjxl), under the BSD licence. All notices are in
+On Android and the website, JPEG XL files are read by [libjxl](https://github.com/libjxl/libjxl), under the BSD licence. All notices are in
 [NOTICE.txt](src/main/assets/NOTICE.txt), and in both apps under Settings.
 
 The camcorders were measured from CC0 recordings on the Internet Archive:

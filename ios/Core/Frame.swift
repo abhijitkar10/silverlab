@@ -3,7 +3,11 @@ import Foundation
 let Q = 4   // slow, blurry effects are computed at 1/4 size
 
 func strips(_ rows: Int, _ size: Int, _ work: (Int, Int) -> Void) {
+    #if os(WASI)
+    for a in stride(from: 0, to: rows, by: size) { work(a, min(rows, a + size)) }          // a web page's worker has one thread
+    #else
     DispatchQueue.concurrentPerform(iterations: (rows + size - 1) / size) { work($0 * size, min(rows, ($0 + 1) * size)) }
+    #endif
 }
 
 /// Not a number becomes `lo`, so the answer is always safe to turn into an Int.
