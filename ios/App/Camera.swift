@@ -35,16 +35,17 @@ final class Camera: NSObject {
 
 #if targetEnvironment(simulator)
     // A simulator has no camera, so a drawn scene takes its place, from the viewfinder's frames to the RAW file.
-    private var cam: Cam?, feed: Timer?, frames: [String: CVPixelBuffer] = [:]
+    private var cam: Cam?, feed: DispatchSourceTimer?, frames: [String: CVPixelBuffer] = [:]
     private var light: Float { UserDefaults.standard.object(forKey: "light").flatMap { Float("\($0)") } ?? 12 }
     private func find() { cams = TestScene.CAMS }
     static func ask(_ done: @escaping (Bool) -> Void) { done(!UserDefaults.standard.bool(forKey: "refuse")) }
     func open(_ cam: Cam, previewing layer: CALayer) {
         self.cam = cam; onSource(cam, .raw); let picture = frames[cam.id] ?? TestScene.frame(cam); frames[cam.id] = picture; let live = live
         live.place(rotation: 90, mirror: cam.front)
-        feed?.invalidate(); feed = .scheduledTimer(withTimeInterval: 1 / 15, repeats: true) { [light, onLight] _ in live.queue.async { live.frame(picture, light: light) }; onLight(light, 0) }
+        close(); let t = DispatchSource.makeTimerSource(queue: live.queue); t.schedule(deadline: .now(), repeating: 1.0 / 15); feed = t      // skips frames when drawing is slow
+        t.setEventHandler { [light, onLight] in live.frame(picture, light: light); onLight(light, 0) }; t.resume()
     }
-    func close() { feed?.invalidate(); feed = nil }
+    func close() { feed?.cancel(); feed = nil }
     func focus(_ x: Float, _ y: Float) {}
     func shoot(frames: Int, flash: Bool) {
         guard let cam else { return onError("The camera isn't ready yet") }

@@ -10,8 +10,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   iphone:
+    strategy:
+      fail-fast: false
+      matrix: { type: [iPhone-18-Pro, iPhone-SE-3rd-generation] }
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 45
     env: { DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer }
     defaults: { run: { working-directory: ios } }
     steps:
@@ -20,34 +23,36 @@ jobs:
       - run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen && xcodegen
       - name: Build for the simulator
         run: xcodebuild build-for-testing -project Silverlab.xcodeproj -scheme Silverlab -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -quiet
-      - name: Test on a large and a small iPhone
+      - name: Start the simulator
+        timeout-minutes: 8
         run: |
-          failed=0
-          for type in iPhone-18-Pro iPhone-SE-3rd-generation; do
-            id=$(xcrun simctl create "$type" "com.apple.CoreSimulator.SimDeviceType.$type") || { xcrun simctl list runtimes; xcrun simctl list devicetypes iPhone; failed=1; continue; }
-            xcrun simctl bootstatus "$id" -b > /dev/null
-            xcodebuild test-without-building -project Silverlab.xcodeproj -scheme Silverlab -destination "id=$id" -derivedDataPath build -resultBundlePath "$type.xcresult" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 2>&1 | grep -E "Test Case|error:|Testing failed|\*\*" || true
-            xcrun xcresulttool get test-results summary --path "$type.xcresult" | grep '"result"' | head -1 | tee /dev/stderr | grep -q Passed || failed=1
-            xcrun xcresulttool export attachments --path "$type.xcresult" --output-path "shots/$type"
-            python3 -c "
-          import json, os, sys
-          d = sys.argv[1]
-          for t in json.load(open(d + '/manifest.json')):
-              for a in t['attachments']: os.rename(d + '/' + a['exportedFileName'], d + '/' + a['suggestedHumanReadableName'].split('_')[0] + os.path.splitext(a['exportedFileName'])[1])
-          " "shots/$type"
-            # What the app really saved to Photos.
-            cp -R ~/Library/Developer/CoreSimulator/Devices/"$id"/data/Media/DCIM "shots/$type/Photos" || true
-            xcrun simctl shutdown "$id"
-          done
-          exit $failed
-      - name: Build for iPhone, unsigned
+          mkdir shots
+          id=$(xcrun simctl create test "com.apple.CoreSimulator.SimDeviceType.${{ matrix.type }}") || { xcrun simctl list runtimes; xcrun simctl list devicetypes iPhone; exit 1; }
+          echo "id=$id" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$id" -b
+      - name: Test
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project Silverlab.xcodeproj -scheme Silverlab -destination "id=$id" -derivedDataPath build -resultBundlePath test.xcresult -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 2>&1 | tee shots/log.txt | grep --line-buffered -E "Test Case|error:|\*\*"
+      - name: Collect the screenshots, and what the app really saved to Photos
         if: ${{ !cancelled() }}
+        run: |
+          xcrun xcresulttool export attachments --path test.xcresult --output-path shots || true
+          python3 -c "
+          import json, os
+          for t in json.load(open('shots/manifest.json')):
+              for a in t['attachments']: os.rename('shots/' + a['exportedFileName'], 'shots/' + a['suggestedHumanReadableName'].split('_')[0] + os.path.splitext(a['exportedFileName'])[1])
+          " || true
+          cp -R ~/Library/Developer/CoreSimulator/Devices/"$id"/data/Media/DCIM shots/Photos || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: "screenshots-${{ matrix.type }}", path: ios/shots }
+      - name: Build for iPhone, unsigned
+        if: ${{ !cancelled() && matrix.type == 'iPhone-18-Pro' }}
         run: |
           xcodebuild build -project Silverlab.xcodeproj -scheme Silverlab -configuration Release -destination 'generic/platform=iOS' -derivedDataPath device CODE_SIGNING_ALLOWED=NO -quiet
           mkdir Payload && cp -R device/Build/Products/Release-iphoneos/Silverlab.app Payload && zip -qr Silverlab-unsigned.ipa Payload && ls -l Silverlab-unsigned.ipa
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with: { name: screenshots, path: ios/shots }
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.type == 'iPhone-18-Pro' }}
         with: { name: Silverlab-unsigned-ipa, path: ios/Silverlab-unsigned.ipa }
