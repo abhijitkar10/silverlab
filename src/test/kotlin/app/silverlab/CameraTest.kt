@@ -56,6 +56,14 @@ class CameraTest {
         assertNull(Shade.of(1, 1, FloatArray(4) { 1f }, RawFrame.MOSAIC[0], area, lit)); assertNull(Shade.of(over, down, FloatArray(80) { 1f }, RawFrame.MOSAIC[0], area, lit))       // Samsung's say nothing is left to do
     }
 
+    /** A phone that describes its colours wrongly: the clip takes the phone's word for grey, as photos do, and other phones' clips stay as they were. */
+    @Test fun clipsCheckTheirWhiteToo() {
+        val eye = Eye(21, null, null, floatArrayOf(.9f, -.3f, -.1f, -.4f, 1.3f, .1f, -.05f, .2f, .6f), null); val ours = White.estimate(FloatArray(48 * 36 * 3) { .2f }, 8f, eye); val far = floatArrayOf(ours[0] * 3, 1f, ours[2] / 2)
+        fun white(grey: FloatArray?) = Print(List(3) { Print.Moment(it * 100_000_000L, 1f, 8f, 0, FloatArray(48 * 36 * 3) { .2f }, grey) }, listOf(eye), FILMS[0]).at(0).first
+        assertArrayEquals(ours, white(null), 1e-4f); assertArrayEquals(ours, white(floatArrayOf(ours[0] * 1.1f, 1f, ours[2])), 1e-4f); assertArrayEquals(far, white(far), 1e-4f)
+        assertSame(eye, eye.with(null)); assertNull(Eye.of(eye.toString()).shot)
+    }
+
     /** However a phone turns or mirrors its picture for the screen, the sensor's own view comes out. Shapes that aren't 4:3 lose their ends, not their proportions. */
     @Test fun processedPicturesAreSeenAsTheSensorSawThem() {
         for (turn in listOf(0, 90, 180, 270)) for (mirror in listOf(false, true)) {

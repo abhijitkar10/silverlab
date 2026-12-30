@@ -107,7 +107,7 @@ class Live(private val context: Context,
         val film = recipe?.film ?: return; val grid = Curve.read(b); if (s.eye !== eye) { eye = s.eye; white = null; gain = 0f }; val old = white
         roll?.grid(b, s)
         if (s.eye == null) white = floatArrayOf(1f, 1f, 1f)
-        else if (old == null || roll == null || film.digital != null) White.estimate(grid, s.ev, s.eye).let { n -> white = if (old == null) n else FloatArray(3) { old[it] * (n[it] / old[it]).pow(.15f) } }      // held while filming
+        else if (old == null || roll == null || film.digital != null) White.estimate(grid, s.ev, s.eye.with(s.grey)).let { n -> white = if (old == null) n else FloatArray(3) { old[it] * (n[it] / old[it]).pow(.15f) } }      // held while filming
         val n = white!!; gains = RawFrame.gains(n.toList()); colours = s.eye?.matrix(n) ?: PHONE
         val want = if (plain) .75f else Print.level(grid, gains, colours, s.ev, film) * s.light; gain = if (gain == 0f) want else gain * (want / gain).pow(.3f)
         val px = Print.colours(grid, gains, colours).let { c -> IntArray(48 * 36) { i -> (0..2).fold(0) { v, k -> v shl 8 or ((c[i * 3 + k] * gain / s.light).coerceIn(0f, 1f).pow(1 / 2.2f) * 255).toInt() } } }
@@ -156,7 +156,7 @@ class Live(private val context: Context,
             if (first == 0L) { first = s.time; latest = first; c.show(surface, s.time - 1_000_000_000 / fps) { c.chart(neg.w, neg.h) } }
             before = s.time; frames++
             var k = eyes.indexOf(s.eye); if (k < 0) { k = eyes.size; eyes += s.eye; n.set("eye$k" to (s.eye ?: "")) }
-            writer.put(Negative.LIGHT, s.time, ByteBuffer.allocate(20).putFloat(s.light).putFloat(s.ev).putFloat(s.shot).putFloat(s.read).putFloat(k.toFloat()).flip() as ByteBuffer)
+            writer.put(Negative.LIGHT, s.time, ByteBuffer.allocate(32).putFloat(s.light).putFloat(s.ev).putFloat(s.shot).putFloat(s.read).putFloat(k.toFloat()).also { b -> s.grey?.forEach(b::putFloat) }.flip() as ByteBuffer)
             val t = System.nanoTime(); c.show(surface, s.time) { c.copy(neg) }; (System.nanoTime() - t).let { spent += it; slowest = max(slowest, it) }
         }
         fun grid(b: ByteBuffer, s: Sight) { if (!ending && s.time in first..before) safely("Storage trouble") { writer.put(Negative.GRID, s.time, b.duplicate()) } }

@@ -24,12 +24,12 @@ import kotlin.math.*
 /** Brightness and white balance for a whole clip, worked out from its small pictures all at once, so both glide instead of hunting. */
 class Print(moments: List<Moment>, eyes: List<Eye?>, film: Film) {
     /** A small picture taken while recording: when, how much light it gathered, how bright the scene was, and which lens. */
-    class Moment(val time: Long, val light: Float, val ev: Float, val eye: Int, val grid: FloatArray)
+    class Moment(val time: Long, val light: Float, val ev: Float, val eye: Int, val grid: FloatArray, val grey: FloatArray? = null)
     private val times = LongArray(moments.size) { moments[it].time }; private val lens = IntArray(moments.size) { moments[it].eye }
     private val red: FloatArray; private val blue: FloatArray; private val gain: FloatArray
 
     init {
-        val n = moments.map { m -> eyes[m.eye]?.let { White.estimate(m.grid, m.ev, it) } ?: floatArrayOf(1f, 1f, 1f) }
+        val n = moments.map { m -> eyes[m.eye]?.let { White.estimate(m.grid, m.ev, it.with(m.grey)) } ?: floatArrayOf(1f, 1f, 1f) }
         fun even(v: FloatArray, seconds: Float): FloatArray = FloatArray(v.size) { i -> var sum = 0f; var all = 0f; val reach = (seconds * 3e9).toLong()
             for (d in intArrayOf(-1, 1)) { var j = if (d < 0) i else i + 1; while (j in v.indices && abs(times[j] - times[i]) < reach && lens[j] == lens[i]) { val w = exp(-((times[j] - times[i]) / 1e9f / seconds).pow(2) / 2); sum += w * v[j]; all += w; j += d } }
             sum / all }
@@ -56,9 +56,9 @@ class Print(moments: List<Moment>, eyes: List<Eye?>, film: Film) {
 class Developer(private val n: Negative) {
     private val w = n["width"]!!.toInt(); private val h = n["height"]!!.toInt(); private val rotation = n["rotation"]!!.toInt(); private val ease = Look.ease(n["ease"]?.toInt() ?: 0)
     private val eyes = generateSequence(0) { it + 1 }.map { n["eye$it"] }.takeWhile { it != null }.map { if (it!!.isEmpty()) null else Eye.of(it) }.toList()
-    private class Lit(val light: Float, val ev: Float, val shot: Float, val read: Float, val eye: Int)
-    private val lights = TreeMapOf(n.all(Negative.LIGHT).map { p -> val b = ByteBuffer.wrap(p.data); p.time / 1000 to Lit(b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat().toInt()) })
-    private val moments = n.all(Negative.GRID).mapNotNull { p -> lights.near(p.time / 1000)?.let { Print.Moment(p.time, it.light, it.ev, it.eye, Curve.read(ByteBuffer.wrap(p.data))) } }
+    private class Lit(val light: Float, val ev: Float, val shot: Float, val read: Float, val eye: Int, val grey: FloatArray?)
+    private val lights = TreeMapOf(n.all(Negative.LIGHT).map { p -> val b = ByteBuffer.wrap(p.data); p.time / 1000 to Lit(b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat().toInt(), if (b.remaining() < 12) null else FloatArray(3) { b.getFloat() }) })
+    private val moments = n.all(Negative.GRID).mapNotNull { p -> lights.near(p.time / 1000)?.let { Print.Moment(p.time, it.light, it.ev, it.eye, Curve.read(ByteBuffer.wrap(p.data)), it.grey) } }
     val seconds get() = (lights.last - lights.first) / 1e6
     /** How much of it [clip] has turned into film. Less than [seconds] if a crash lost the end. */
     var made = 0.0; private set

@@ -27,6 +27,8 @@ class Sight(
     val eye: Eye? = null,
     /** What evens out the lens's dark corners, if the RAW still has them. */
     val shade: Shade? = null,
+    /** What the phone took for grey, as [Eye.shot]. */
+    val grey: FloatArray? = null,
 )
 
 /** The log curve a negative is stored on. It spreads the numbers evenly over the stops, and keeps a little below black so noise still averages out. */

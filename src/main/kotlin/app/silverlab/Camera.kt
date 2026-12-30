@@ -80,6 +80,9 @@ class Shade(val over: Int, val down: Int, val gains: FloatArray, val at: FloatAr
     }
 }
 
+/** The same camera, with what the phone took for grey in one picture. */
+fun Eye.with(shot: FloatArray?) = if (shot == null) this else Eye(light1, forward1, forward2, colour1, colour2, shot)
+
 /** How many of [wanted] RAW frames, with this many [pixels], fit in an app's memory of [heap] bytes while they're merged. */
 fun room(wanted: Int, pixels: Int, heap: Long) = min(wanted.toLong(), (heap - 40_000_000 - 15L * pixels) / (2L * pixels)).toInt().let { if (it < 2) 1 else it }
 
@@ -113,10 +116,10 @@ class Lens(val id: String, val physical: String?, val label: String, val info: C
     /** See [app.silverlab.area]. */
     fun area(w: Int, h: Int) = area(w, h, lit(w, h))
     /**
-     * Whether its RAW still has the lens's dark corners, and the phone can say how dark. Samsung's doesn't.
+     * Whether its RAW still has the lens's dark corners, and the phone can say how dark. The S26's doesn't.
      * ponytail: a phone that evens out only part of it would need the rest from the same map, but that can't be told from one that repeats what it already did.
      */
-    val uneven get() = raw && info[CC.SENSOR_INFO_LENS_SHADING_APPLIED] == false && info[CC.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES]?.contains(CR.STATISTICS_LENS_SHADING_MAP_MODE_ON) == true
+    val uneven get() = raw && !S26 && info[CC.SENSOR_INFO_LENS_SHADING_APPLIED] == false && info[CC.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES]?.contains(CR.STATISTICS_LENS_SHADING_MAP_MODE_ON) == true
     fun shade(r: Res): Shade? {
         val m = r[Res.STATISTICS_LENS_SHADING_CORRECTION_MAP]?.takeIf { uneven } ?: return null; val (w, h) = size.width to size.height
         return Shade.of(m.columnCount, m.rowCount, FloatArray(m.gainFactorCount).also { m.copyGainFactors(it, 0) }, RawFrame.MOSAIC[info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT]!!], area(w, h), lit(w, h) ?: intArrayOf(0, 0, w, h))
@@ -124,6 +127,7 @@ class Lens(val id: String, val physical: String?, val label: String, val info: C
     /** Whether photos and sound share a clock that keeps going while the phone sleeps. */
     val realtime get() = info[CC.SENSOR_INFO_TIMESTAMP_SOURCE] == CC.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
     val manual get() = info.can(CC.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+    companion object { /** Silverlab was tuned on the S26 family, where RAW needs neither its corners nor its white checked. So nothing there may change. */ val S26 = android.os.Build.MODEL.startsWith("SM-S94") }
     val eye by lazy {
         fun ColorSpaceTransform.floats() = FloatArray(9) { getElement(it % 3, it / 3).toFloat() }
         fun colour(m: ColorSpaceTransform?, own: ColorSpaceTransform?) = m?.floats()?.let { if (own == null) it else RawFrame.times(own.floats(), it) }
@@ -237,7 +241,7 @@ class Camera(
     private fun sight(l: Lens, r: Res): Sight {
         val iso = r[Res.SENSOR_SENSITIVITY] ?: 100; val noise = r[Res.SENSOR_NOISE_PROFILE]?.let { n -> n.map { it.first }.average() to n.map { it.second }.average() }?.takeIf { it.first in 0.0..(.1) && it.second in 0.0..(.1) }      // some report other units
         return Sight(r[Res.SENSOR_TIMESTAMP] ?: 0, ((r[Res.SENSOR_EXPOSURE_TIME] ?: 10_000_000L) / 1e9 * iso).toFloat(), light(r), (noise?.first ?: (iso * 1.2e-6)).toFloat(), (noise?.second ?: (iso.toDouble().pow(2) * 1e-10)).toFloat(),
-            black(l.info, r), white(l.info, r), l.info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0, l.eye, l.shade(r))
+            black(l.info, r), white(l.info, r), l.info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0, l.eye, l.shade(r), grey(r))
     }
 
     /** Asks for an exposure, as seconds times ISO. Small changes are ignored and big ones made in steps, more slowly while recording, so brightness doesn't hunt. */
@@ -383,13 +387,15 @@ class Camera(
         return data
     }
 
+    /** What the phone took for grey, to check our own answer with, as some phones describe their colours wrongly. */
+    private fun grey(r: Res) = if (Lens.S26) null else r[Res.SENSOR_NEUTRAL_COLOR_POINT]?.map { it.toFloat() }?.toFloatArray()?.takeIf { s -> s.size == 3 && s.all { it > 0 && it.isFinite() } }
     private fun black(c: CC, r: Res) = r[Res.SENSOR_DYNAMIC_BLACK_LEVEL] ?: FloatArray(4) { c[CC.SENSOR_BLACK_LEVEL_PATTERN]?.getOffsetForIndex(it % 2, it / 2)?.toFloat() ?: 0f }
     private fun white(c: CC, r: Res) = (r[Res.SENSOR_DYNAMIC_WHITE_LEVEL] ?: c[CC.SENSOR_INFO_WHITE_LEVEL] ?: 1023).toFloat()
     /** A flash lights its subject like daylight, however dark the room is. */
     private fun read(img: Image, l: Lens, r: Res, lit: Boolean): RawFrame {
         val (_, _, w, h) = l.area(img.width, img.height)
         val black = black(l.info, r); val white = white(l.info, r); val data = pixels(img, l); l.shade(r)?.even(data, w, h, black, white)
-        return RawFrame.balanced(data, w, h, l.info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0, black, white, l.eye, if (lit) max(light(r), 10f) else light(r), turn).apply { exif = buildMap {
+        return RawFrame.balanced(data, w, h, l.info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0, black, white, l.eye.with(grey(r)), if (lit) max(light(r), 10f) else light(r), turn).apply { exif = buildMap {
             put("Flash", if (lit) "1" else "0")
             put("Make", android.os.Build.MANUFACTURER); put("Model", android.os.Build.MODEL)
             r[Res.SENSOR_EXPOSURE_TIME]?.let { put("ExposureTime", "${it / 1e9}") }; r[Res.LENS_APERTURE]?.let { put("FNumber", "$it") }
