@@ -12,7 +12,7 @@ jobs:
   iphone:
     strategy:
       fail-fast: false
-      matrix: { type: [iPhone-18-Pro, iPhone-SE-3rd-generation] }
+      matrix: { type: [iPhone-18-Pro, iPhone-SE-3rd-generation, iPhone-Duo] }
     runs-on: xcode-27
     timeout-minutes: 45
     env: { DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer }

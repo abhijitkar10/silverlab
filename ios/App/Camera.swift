@@ -151,11 +151,12 @@ final class Camera: NSObject {
             if c.isVideoRotationAngleSupported(turn) { c.videoRotationAngle = turn }
             let n = source == .raw && !flash ? min(frames, photos.maxBracketedCapturePhotoCount) : 1, s: AVCapturePhotoSettings
             if n > 1 {          // the same exposure every time, as fast as the sensor goes
-                s = AVCapturePhotoBracketSettings(rawPixelFormatType: format, processedFormat: nil, bracketedSettings: (0..<n).map { _ in
+                let burst = AVCapturePhotoBracketSettings(rawPixelFormatType: format, processedFormat: nil, bracketedSettings: (0..<n).map { _ in
                     AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: AVCaptureDevice.currentExposureDuration, iso: AVCaptureDevice.currentISO) })
+                burst.isLensStabilizationEnabled = photos.isLensStabilizationDuringBracketedCaptureSupported; s = burst
             } else {
                 s = source == .phone ? AVCapturePhotoSettings() : AVCapturePhotoSettings(rawPixelFormatType: format)
-                if source == .raw { s.photoQualityPrioritization = .speed }         // Apple's rule for plain RAW
+                // Leave photoQualityPrioritization alone: iPhones throw "Unsupported when capturing RAW", though Apple's header asks for .speed.
                 if photos.supportedFlashModes.contains(flash ? .on : .off) { s.flashMode = flash ? .on : .off }
             }
             let shot = Shot(source, flash) { [self] shot in queue.async { [self] in shots.remove(shot) }
