@@ -41,6 +41,21 @@ class CameraTest {
         assertEquals(1, room(8, 12_500_000, 256L shl 20)); assertEquals(1, room(8, 50_000_000, 512L shl 20)); assertTrue(room(8, 8_000_000, 256L shl 20) in 2..8)
     }
 
+    /** A grey card through a lens that darkens the corners, each colour differently, comes out even: also in a frame with covered pixels round the edge, for each order of the mosaic. */
+    @Test fun darkCornersAreEvenedOut() {
+        val over = 5; val down = 4; val map = FloatArray(over * down * 4) { i -> val x = i / 4 % over - 2f; val y = i / 4 / over - 1.5f; 1 + (x * x + y * y) * (.1f + .05f * (i % 4)) }
+        val lit = intArrayOf(8, 12, 408, 312); val area = area(416, 320, lit); val (left, top, w, h) = area; val black = floatArrayOf(60f, 64f, 66f, 70f)
+        for (mosaic in RawFrame.MOSAIC) {
+            val data = ShortArray(w * h) { i -> val x = i % w + left; val y = i / w + top; val c = mosaic[y % 2 * 2 + x % 2].let { if (it == 1) 1 + y % 2 else if (it == 2) 3 else 0 }
+                val u = (x - 8f) / 399 * 4; val v = (y - 12f) / 299 * 3; val l = minOf(u.toInt(), 3); val t = minOf(v.toInt(), 2); fun g(a: Int, b: Int) = map[(b * over + a) * 4 + c]
+                val gain = (g(l, t) * (1 - u + l) + g(l + 1, t) * (u - l)) * (1 - v + t) + (g(l, t + 1) * (1 - u + l) + g(l + 1, t + 1) * (u - l)) * (v - t)
+                Math.round(black[y % 2 * 2 + x % 2] + 8000 / gain).toShort() }
+            val s = Shade.of(over, down, map, mosaic, area, lit)!!; data[5] = 16000; s.even(data, w, h, black, 16000f); assertEquals(16000, data[5].toInt())       // white stays white
+            for (i in data.indices) if (i != 5) assertEquals(8000 + black[i / w % 2 * 2 + i % w % 2], data[i].toFloat(), 3f)
+        }
+        assertNull(Shade.of(1, 1, FloatArray(4) { 1f }, RawFrame.MOSAIC[0], area, lit)); assertNull(Shade.of(over, down, FloatArray(80) { 1f }, RawFrame.MOSAIC[0], area, lit))       // Samsung's say nothing is left to do
+    }
+
     /** However a phone turns or mirrors its picture for the screen, the sensor's own view comes out. Shapes that aren't 4:3 lose their ends, not their proportions. */
     @Test fun processedPicturesAreSeenAsTheSensorSawThem() {
         for (turn in listOf(0, 90, 180, 270)) for (mirror in listOf(false, true)) {

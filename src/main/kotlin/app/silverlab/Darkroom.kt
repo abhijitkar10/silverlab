@@ -105,7 +105,7 @@ class Developer(private val n: Negative) {
                 val l = lights.near(us)!!; val (white, gain) = print.at(us * 1000); c.receive(up, 0f, neg)
                 c.settle(neg, if (before?.eye == l.eye) calm else neg, if (before?.eye == l.eye) l.light / before!!.light else 1f, l.shot, l.read, spare); calm = spare.also { spare = calm }; before = l
                 c.scene(calm, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, ease, view)
-                check(c.show(window, (us - start) * 1000) { c.look(view, recipe, gain / l.light * 2f.pow(ev), Look.along(0), (us - start) / 1e6f) }) { "The video encoder stopped" }
+                check(c.show(window, (us - start) * 1000, all = true) { c.look(view, recipe, gain / l.light * 2f.pow(ev), Look.along(0), (us - start) / 1e6f) }) { "The video encoder stopped" }
                 tape.catchUp(us - start); made = (us - start) / 1e6; whole = step((us - start).toFloat() / long); whole
             } }
             if (whole) tape.finish((made * 1e6).toLong()); c.drop(window) }
