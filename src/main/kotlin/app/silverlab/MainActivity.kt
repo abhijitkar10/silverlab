@@ -755,6 +755,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         if (all.size > 1) list.addView(button("Delete all ${all.size} negatives") { warn("Delete all ${all.size} negatives?", loss) { all.forEach(::remove); openSettings() } }.apply { setPadding(0, 0, 0, 0) }.sized(-2, dp(48)))
         title("What video costs"); list.addView(button("Read it again") { openCosts() }.apply { setPadding(0, 0, 0, 0) }.sized(-2, dp(48)))
+        title("About Silverlab"); for ((name, file) in listOf("Privacy" to "PRIVACY.txt", "Licences" to "NOTICE.txt")) list.addView(button(name) { openText(file) }.apply { setPadding(0, 0, 0, 0) }.sized(-2, dp(48)))
         settings.removeAllViews(); settings.addView(column(bar(button("Close") { closeSettings() }).sized(-1, dp(48)), ScrollView(this).apply { addView(list); post { scrollTo(0, place) } }.sized(-1, 0, 1f))); settings.visibility = View.VISIBLE
     }
 
@@ -965,6 +966,11 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         sceneStrip.pick(SCENES.find { it.first == pose?.scene } ?: fit.find { it == scene } ?: fit.firstOrNull() ?: scene); poser.visibility = View.VISIBLE
     }
 
+    /** Shows one of the texts that come with the app. */
+    private fun openText(file: String) {
+        val text = label(assets.open(file).bufferedReader().use { it.readText() }, 14f).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(dp(16), dp(8), dp(16), dp(32)) }
+        costs.removeAllViews(); costs.addView(column(bar(button("Close") { costs.visibility = View.GONE }).sized(-1, dp(48)), ScrollView(this).apply { addView(text) }.sized(-1, 0, 1f))); costs.visibility = View.VISIBLE
+    }
     private fun openCosts() {
         val list = column().apply { setPadding(dp(16), dp(24), dp(16), dp(24)) }; list.addView(label("Before you film", 20f, bold = true).apply { setPadding(0, 0, 0, dp(8)) })
         listOf("Silverlab records the light the sensor saw, as a negative, and develops it when you stop filming. That lets you change the look later, but it costs more than normal video.",

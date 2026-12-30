@@ -53,6 +53,8 @@ class DngTest {
         assertArrayEquals(ours, with(1.3f), 0f); assertArrayEquals(floatArrayOf(ours[0] * 2, 1f, ours[2]), with(2f), 1e-5f)
     }
 
+    @Test(expected = IllegalArgumentException::class) fun refusesValuesOnACurve() { Dng.read(dng(bytes = mapOf(51009 to ByteBuffer.allocate(20).putInt(1).putInt(8).array()))) }
+
     /** Opcode 3: the corners get twice the light, and the middle keeps its own. */
     @Test fun evensOutCornersByCurve() {
         val o = ByteBuffer.allocate(4 + 16 + 56).putInt(1).putInt(3).putInt(0x01030000).putInt(0).putInt(56); for (v in listOf(1.0, 0.0, 0.0, 0.0, 0.0, .5, .5)) o.putDouble(v)

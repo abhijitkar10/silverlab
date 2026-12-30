@@ -97,13 +97,13 @@ object Dng {
      * Evens out the darker corners every lens has, by the maps many phones keep in the file (DNG opcode 9, GainMap; only for the sensor's own
      * values, so if [mosaic]) or the curve that iPhones do (opcode 3, FixVignetteRadial). [place] is where our first pixel sits in the picture
      * they cover, across and down, and how far apart our pixels are there.
-     * ponytail: other opcodes are left out, such as the one that straightens a lens's 1 or 2% of bend.
+     * ponytail: other opcodes are left out, such as the one that straightens a lens's 1 or 2% of bend. Two would change the colours, so those files are refused.
      */
     private fun shade(o: ByteBuffer, mosaic: Boolean, data: ShortArray, w: Int, h: Int, n: Int, black: FloatArray, white: Float, place: FloatArray) {
         o.order(ByteOrder.BIG_ENDIAN)
         fun lift(x: Int, y: Int, c: Int, g: Float) { val at = (y * w + x) * n + c; val dark = if (n == 1) black[y % 2 * 2 + x % 2] else black[c]; data[at] = (((data[at].toInt() and 0xffff) - dark) * g + dark + .5f).coerceIn(0f, white).toInt().toShort() }
         repeat(o.getInt().coerceIn(0, 64)) {
-            val id = o.getInt(); o.getInt(); o.getInt(); val size = o.getInt(); val next = o.position() + size
+            val id = o.getInt(); o.getInt(); o.getInt(); val size = o.getInt(); val next = o.position() + size; require(id != 7 && id != 8) { "Values stored on a curve, as Adobe does" }
             if (id == 3) {
                 val k = FloatArray(5) { o.getDouble().toFloat() }; val cx = o.getDouble().toFloat(); val cy = o.getDouble().toFloat(); val wide = place[3] / place[2]; val far = hypot(max(cx, 1 - cx) * wide, max(cy, 1 - cy))
                 strips(h, 32) { y0, y1 -> for (y in y0 until y1) { val v = (place[1] + (y + .5f) * place[3] - cy) / far
