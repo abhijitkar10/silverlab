@@ -114,8 +114,9 @@ enum Dng {
         }
         if trouble { throw Damaged() }
 
-        let white = limit * scale, grid = try raw[50713]?.floats(2) ?? (raw[50714]?.count == 4 ? [2, 2] : [1, 1]), gr = clamp(whole(grid[0]), 1, 8), gc = clamp(whole(grid[1]), 1, 8), dark = try raw[50714]?.floats(gr * gc * n) ?? [Float](repeating: 0, count: gr * gc * n)
+        var white = limit * scale; let grid = try raw[50713]?.floats(2) ?? (raw[50714]?.count == 4 ? [2, 2] : [1, 1]), gr = clamp(whole(grid[0]), 1, 8), gc = clamp(whole(grid[1]), 1, 8), dark = try raw[50714]?.floats(gr * gc * n) ?? [Float](repeating: 0, count: gr * gc * n)
         let black = full ? (0..<3).map { c in Float(mean((0..<gr * gc).map { dark[$0 * 3 + c] })) * scale } : (0..<4).map { dark[$0 / 2 % gr * gc + $0 % 2 % gc] * scale }
+        if !full { white = clip(data, black: black[0], white: white) }
         for id in [51009, 51022] { guard let t = raw[id] else { continue }
             let over = seen[3] - seen[1], tall = seen[2] - seen[0]
             try shade(Bytes(b: try b.part(t.at, t.count), little: false), mosaic: id == 51009, &data, outW, outH, n, black, white, ((Float(left) - seen[1]) / over, (Float(top) - seen[0]) / tall, Float(k) / over, Float(k) / tall))
@@ -160,6 +161,14 @@ enum Dng {
             } }
             row(out.p)
         } }
+    }
+
+    /// Where the sensor really stops. Some iPhones say 4095 but never get past about 3570, which would turn a white sky pink. It shows as
+    /// many pixels at one bright number with next to nothing above, so look before the corners are evened out and those numbers spread.
+    private static func clip(_ data: [UInt16], black: Float, white: Float) -> Float {
+        var count = [Int](repeating: 0, count: 65536); for i in stride(from: 0, to: data.count, by: 7) { count[Int(data[i])] += 1 }
+        let end = min(Int(white), 65535), from = Int(clamp(black + (white - black) * 0.75, 0, Float(end))), top = (from...end).max { count[$0] < count[$1] }!
+        return count[top] > data.count / 7 / 2000 && count[(top + 1)...].reduce(0, +) < count[top] / 4 ? Float(top) : white
     }
 
     /**

@@ -84,6 +84,9 @@ func files(_ folder: String) {
     let lit = numbers(Dng.read(file: dng(tiles: halves, corners: bend.bytes))); func gain(_ x: Int, _ y: Int) -> Double { let i = y * 80 + x; return Double(lit[i] - 64) / Double(mosaic[i] - 64) }
     check(lit.count == mosaic.count && abs(gain(40, 32) - 1) < 0.01 && abs(gain(79, 1) - 2) < 0.15 && abs(gain(60, 32) - 1 - 20.5 * 20.5 / 2624) < 0.02, "an iPhone's corners are evened out wrong")
     for id: UInt8 in [7, 8] { check(Dng.read(file: dng(tiles: halves, maps: [0, 0, 0, 1, 0, 0, 0, id] + [UInt8](repeating: 0, count: 12))) == nil, "values on a curve were accepted") }
+    // A sensor that stops before the white level it claims: a third of the picture sits at 900 or 1023, with a little noise above in one of them.
+    func sky(_ top: Int, _ over: Int = 0) -> RawFrame? { Dng.read(file: dng(rows: 64, tiles: [plain(mosaic.indices.map { $0 % 3 == 0 ? top : $0 < over ? 1000 : mosaic[$0] % 700 })], corners: bend.bytes)) as? RawFrame }
+    check(sky(900)?.white == 900 && sky(900, 40)?.white == 900 && sky(900, 2000)?.white == 1023 && sky(1023)?.white == 1023 && sky(500)?.white == 1023, "where the sensor stops is found wrong")
     // Files that can't be read say so, and damaged ones never stop the app.
     check(Dng.read(file: dng(packing: 8, rows: 64, tiles: [plain(mosaic)])) == nil && Dng.read(file: Data(repeating: 255, count: 64)) == nil && Dng.read(file: Data()) == nil, "a strange file was accepted")
     for good in [dng(tiles: halves, maps: map.bytes, corners: bend.bytes), dng(packing: 7, n: 3, rows: 64, tiles: [ljpeg(colours, 80, 3, 4, every: 8)])] { for i in 0..<3000 {
