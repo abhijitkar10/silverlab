@@ -20,6 +20,8 @@ struct SettingsPage: View {
                     note("The live picture is different: iPhones only give apps processed video, so its colours and brightness can differ a little from the photo.")
                     Heading("Video").padding(.top, 24).padding(.bottom, 4)
                     note("Not in the iPhone version yet. iPhones don't give apps RAW video, except ProRes RAW on a few models.")
+                    Heading("About Silverlab").padding(.top, 24).padding(.bottom, 4)
+                    Group { Button("Privacy") { m.pages.append(.privacy) }; Button("Licences") { m.pages.append(.licences) } }.buttonStyle(Word(side: 0)).foregroundStyle(TEXT)
                 }.padding(.horizontal, 16).padding(.bottom, 32)
             }
         }
@@ -35,6 +37,16 @@ struct SettingsPage: View {
                     Spacer(minLength: 0)
                 }.padding(.vertical, 8).frame(minHeight: 48).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("\(title), \(name)").accessibilityHint(about).accessibilityAddTraits(value.wrappedValue == v ? .isSelected : [])
+        }
+    }
+}
+
+/// One of the texts that come with the app, the same ones as on Android.
+struct TextPage: View {
+    @ObservedObject var m: Model; let file: String
+    var body: some View {
+        PageFrame { Button("Close") { m.pages.removeLast() }; Spacer() } content: {
+            ScrollView { Text(Bundle.main.url(forResource: file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "").font(.subheadline).foregroundStyle(TEXT).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32) }
         }
     }
 }

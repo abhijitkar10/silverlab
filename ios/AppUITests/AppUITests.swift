@@ -45,7 +45,11 @@ final class AppUITests: XCTestCase {
     }
 
     func test4Pages() throws {
-        start(); tap("Settings"); sleep(1); shot("settings"); try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait]); tap("Grid lines, On"); app.swipeUp(); shot("settings-2"); tap("Close"); sleep(1); shot("grid")
+        start(); tap("Settings"); sleep(1); shot("settings"); try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait]); tap("Grid lines, On"); app.swipeUp(); shot("settings-2")
+        for (name, start) in [("Privacy", "Silverlab privacy policy"), ("Licences", "Silverlab's Cinema")] {
+            tap(name); XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch.waitForExistence(timeout: 5), "\(name) is empty"); shot(name); tap("Close")
+        }
+        tap("Close"); sleep(1); shot("grid")
         tap("All looks"); sleep(1); shot("guide"); app.swipeUp(velocity: .fast); shot("guide-2"); tap("Close")
         tap("Poses"); sleep(1); shot("poses"); app.scrollViews.element(boundBy: 1).buttons.element(boundBy: 1).tap(); sleep(1); shot("pose"); finder.swipeLeft(); sleep(1); shot("next-pose"); tap("Flip"); tap("Hide"); XCTAssertTrue(app.buttons["Poses"].waitForExistence(timeout: 2))
     }

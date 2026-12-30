@@ -21,6 +21,7 @@ targets:
       # The same drawings as in the Android app, not a copy.
       - { path: ../src/main/assets/poses, type: folder, buildPhase: resources }
       - { path: ../src/main/assets/NOTICE.txt, buildPhase: resources }
+      - { path: ../src/main/assets/PRIVACY.txt, buildPhase: resources }
       - { path: ../LICENSE, buildPhase: resources }
     info:
       path: App/Info.plist
