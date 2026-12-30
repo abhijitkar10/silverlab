@@ -46,9 +46,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private val ui = Handler(Looper.getMainLooper())
     private val darkroom = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-    private val live by lazy { Live(this, { camera.expose(it) }, { n -> ui.post { natural = n } }) }
+    private val live by lazy { Live(this, { camera.expose(it) }, { n -> ui.post { natural = n } }, { ui.post { say("This phone's graphics chip can't run Silverlab's viewfinder") } }) }
     private lateinit var camera: Camera
     private lateinit var finder: TextureView
+    private lateinit var finderBox: View
     private lateinit var thumb: ImageView
     private lateinit var busy: ProgressBar
     private lateinit var shutter: View
@@ -145,14 +146,15 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 if (s == lately) shootStrip.hint(s, "Suits this light") else lately = s         // wait for two in a row, so it doesn't flicker
             } },
             onShot = { first, rest -> ui.post { ready(); received(first, rest) } },
+            onPicture = { file, l -> ui.post { ready(); received(file, l) } },
             live = live,
-            onRefused = { l -> ui.post { slow += l.label; lighter(l); start() } },
+            onRefused = { l, lighter -> ui.post { refused(l, lighter) } },
             onSlow = { ui.post(::steady) },
             onError = { ui.post { cut(); ready(); say(it) } })
         build()
         if (state == null) shared(intent)
         object : OrientationEventListener(this) {
-            override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) { turn = (o + 45) / 90 % 4 * 90; live.turn = turn; stand() } }
+            override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) { turn = (o + 45) / 90 % 4 * 90; face() } }
         }.enable()
         if (!allowed()) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         // Clips that were cut short, by a crash or an empty battery, never got marked for developing.
@@ -160,7 +162,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         ui.post(object : Runnable { override fun run() { status(); ui.postDelayed(this, 1000) } })
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); shared(intent) }
-    private fun shared(i: Intent) { if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let(::load) }
+    private fun shared(i: Intent) { if (i.action == Intent.ACTION_SEND) @Suppress("DEPRECATION") i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::load) }
 
     private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     override fun onRequestPermissionsResult(code: Int, p: Array<String>, r: IntArray) {
@@ -168,6 +170,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         if (allowed()) start() else say("Silverlab needs the camera. Allow it in Settings, Apps, Silverlab.")
     }
     override fun onResume() { super.onResume(); start(); Darkroom.onDone = ::developed; Darkroom.go(this); refresh() }
+    override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); face() }
     override fun onPause() { super.onPause(); cancelTimer(); cut(); camera.close() }
     override fun onDestroy() { super.onDestroy(); Darkroom.onDone = null; ui.removeCallbacksAndMessages(null) }
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) { live.show(t); start() }
@@ -178,19 +181,35 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun start() {
         if (!finder.isAvailable || !allowed() || resting) return
         val all = camera.lenses
-        if (all.isEmpty()) return say("This phone doesn't share RAW photos with apps")
+        if (all.isEmpty()) return say("Silverlab can't find a camera on this phone")
         ready(); lens %= all.size; lensButton.text = all[lens].label; showFlash()
-        longEdge = all[lens].longEdge; val l = all[lens]; val video = video; val rate = if (video) fps() else 30; val h = if (video) quality.height else 720; live.turn = turn
-        val unable = !l.keeps(if (video) rate else 15); val phone = video && prefs.getBoolean("lighter", false) || l.label in slow || unable; late = false
+        longEdge = all[lens].longEdge; val l = all[lens]; val video = video; val rate = if (video) fps() else 30; val h = if (video) quality.height else 720; face()
+        val unable = l.raw && !l.keeps(if (video) rate else 15); val phone = !l.raw || video && lighter() || l.label in slow || unable; late = false
         if (unable && slow.add("${l.label} $rate")) lighter(l)
-        live.open(l.turn, l.front, Look.ease(easy(l)), h * 4 / 3, h, if (phone) l.processed(h) else null) { s -> camera.open(l, rate, video, s) }
+        if (!l.raw && l.label !in slow && !prefs.getBoolean("plain ${l.label}", false)) { prefs.edit().putBoolean("plain ${l.label}", true).apply(); say("The ${l.label} lens doesn't share RAW, so Silverlab starts from the phone's own picture") }
+        live.open(l.front, Look.ease(easy(l)), h * 4 / 3, h, if (phone) l.processed(h) else null, !l.raw && !video) { s -> camera.open(l, rate, video, s) }
     }
+    /** [l] didn't work as it was opened. First the viewfinder gives up RAW, then photos do, and then the lens itself goes. [lighter] is whether the viewfinder already had. */
+    private fun refused(l: Lens, lighter: Boolean) {
+        if (!lighter) { slow += l.label; lighter(l) }
+        else if (video) { say("The ${l.label} lens can't film at this size"); return mode(false) }
+        else if (l.raw) { l.raw = false; slow += l.label; say("RAW isn't working on the ${l.label} lens, so Silverlab starts from the phone's own picture") }
+        else { say("The ${l.label} lens isn't sending a picture"); if (camera.lenses.size == 1) return; camera.drop(l); lens = 0 }
+        start()
+    }
+    /** Keeps the viewfinder the right way up and the right shape. Tablets and open foldables turn the screen, even for apps that ask them not to. */
+    private fun face() {
+        val spun = (display?.rotation ?: 0) * 90; val was = live.rotation; live.turn = (turn + spun) % 360; stand()
+        camera.lenses.getOrNull(lens)?.let { live.rotation = Camera.upright(it, -spun) }; if ((live.rotation - was) % 180 != 0) finderBox.requestLayout()
+    }
+    /** Whether video starts from the phone's own picture, by choice or because the lens has nothing else. */
+    private fun lighter() = prefs.getBoolean("lighter", false) || camera.lenses.getOrNull(lens)?.raw == false
     /** How wide [l] is if the settings say to ease its edges, or 0. */
     private fun easy(l: Lens) = if (prefs.getBoolean("ease", true)) l.mm else 0
     private fun lighter(l: Lens) = say("The ${l.label} lens can't keep up in RAW, so it uses the phone's own processing")
     private val quality get() = (Quality.entries.find { it.name == prefs.getString("quality", null) } ?: Quality.STANDARD).let { q -> Quality.entries.lastOrNull { it <= q && Live.fits(it) } ?: q }
     /** Film runs at 24 frames a second, and electronic cameras at 30, unless the settings say otherwise. */
-    private fun fps() = prefs.getInt("fps", 0).let { if (it > 0) it else if (prefs.getBoolean("steady", false) && !prefs.getBoolean("lighter", false)) Pace.STEADY else if (film.digital == null) 24 else 30 }
+    private fun fps() = prefs.getInt("fps", 0).let { if (it > 0) it else if (prefs.getBoolean("steady", false) && !lighter()) Pace.STEADY else if (film.digital == null) 24 else 30 }
     /** RAW video can't hold its speed. An even, slower rate looks better than gaps, so use that unless a rate was picked by hand. A clip being recorded keeps the rate it began with. */
     private fun steady() {
         if (late || !video) return
@@ -211,7 +230,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun expose() {
         hold.visibility = View.GONE
         if (video) return record()
-        val lit = lensFlash() && (flash == 2 || flash == 1 && light < 5); val frames = if (lit) 1 else Merge.frames(light)
+        val lit = lensFlash() && (flash == 2 || flash == 1 && light < 5); val frames = camera.lenses.getOrNull(lens)?.takeIf { it.raw && !lit }?.let { room(Merge.frames(light), it.size.width * it.size.height, Runtime.getRuntime().maxMemory()) } ?: 1
         if (pending >= if (frames > 1) 1 else 3) return say("Still developing. Try again in a moment.")   // bursts need a lot of memory
         if (frames > 1 || lit) { hold.text = "Hold still"; hold.visibility = View.VISIBLE }
         shutter.isEnabled = false; shutter.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
@@ -223,14 +242,15 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun rest() { val off = covered && shutter.isEnabled; if (off != resting) { resting = off; if (off) camera.close() else start() } }
 
     /** Bytes a second that video takes: measured on this phone once there's a clip to go by. */
-    private fun rate(q: Quality) = prefs.getLong("bytes_${q.name}_${prefs.getBoolean("lighter", false)}", 0).let { if (it > 0) it + q.finished / 8 + 200_000 else q.rate }
+    private fun rate(q: Quality) = prefs.getLong("bytes_${q.name}_${lighter()}", 0).let { if (it > 0) it + q.finished / 8 + 200_000 else q.rate }
     private fun strain() = Darkroom.heat(this).let { (now, soon) -> Strain(StatFs(Darkroom.folder(this).path).availableBytes, getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY), Darkroom.charging(this), now, soon) }
 
     /** Starts a clip. The first time, this asks for the microphone and to show progress in notifications, and carries on if refused. */
     private fun record() {
         fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-        val sound = prefs.getBoolean("sound", true); val mic = has(Manifest.permission.RECORD_AUDIO)
-        val ask = listOfNotNull(Manifest.permission.RECORD_AUDIO.takeIf { sound }, Manifest.permission.POST_NOTIFICATIONS).filter { !has(it) && !prefs.getBoolean("asked $it", false) }
+        if (!Live.fits(quality)) return say("This phone can't record video in Silverlab")
+        val sound = prefs.getBoolean("sound", true) && packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE); val mic = has(Manifest.permission.RECORD_AUDIO)
+        val ask = listOfNotNull(Manifest.permission.RECORD_AUDIO.takeIf { sound }, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).filter { !has(it) && !prefs.getBoolean("asked $it", false) }
         if (ask.isNotEmpty()) { prefs.edit().apply { ask.forEach { putBoolean("asked $it", true) } }.apply(); return requestPermissions(ask.toTypedArray(), 2) }
         strain().stop()?.let { return say("Can't record: $it") }
         if (sound && !mic) say("No sound: the microphone isn't allowed. Change it in Settings, Apps, Silverlab.")
@@ -238,7 +258,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         n.set("film" to film.name, "ev" to ev, "rotation" to Camera.upright(l, turn), "quality" to q.name, "ease" to easy(l), "taken" to System.currentTimeMillis())
         rolling = SystemClock.elapsedRealtime(); Darkroom.rolling = true; notice = null; camera.roll(true, white = film.digital == null)
         live.start(n, fps(), q.bits, sound && mic, l.realtime) { good ->
-            if (good) { n.set("todo" to "1", "order" to n.name); val s = n["seconds"]!!.toFloat(); if (s > 5) prefs.edit().putLong("bytes_${q.name}_${prefs.getBoolean("lighter", false)}", (n["bytes"]!!.toLong() / s).toLong()).apply() }
+            if (good) { n.set("todo" to "1", "order" to n.name); val s = n["seconds"]!!.toFloat(); if (s > 5) prefs.edit().putLong("bytes_${q.name}_${lighter()}", (n["bytes"]!!.toLong() / s).toLong()).apply() }
             ui.post {
                 rolling = 0; late = false; Darkroom.rolling = false; camera.roll(false, white = false); dress(); hold.visibility = View.GONE; if (!good) return@post say("Nothing was recorded")
                 reel = n; clip = null; refresh(); Darkroom.go(this); status()
@@ -304,13 +324,23 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
 
+    /** Develops a photo that the phone made itself. */
+    private fun received(file: ByteArray, l: Lens) {
+        val film = film; val ev = ev; wait(true)
+        darkroom.execute {
+            val f = runCatching { picture(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(file)), cut = true) { file.inputStream() } }.onFailure { Log.w("Silverlab", "Can't read the photo", it) }.getOrNull()
+            ui.post { wait(false); if (f == null) return@post say("Couldn't read that photo")
+                f.exif += ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM to "${l.mm}"; shotGrade = if (autoEdit) BEST else PLAIN; develop(f, film, ev, save = true) }
+        }
+    }
+
     /** Opens a RAW file or ordinary picture to develop. */
     private fun load(uri: Uri) {
         if (uri.scheme != "content") return
         wait(true)
         darkroom.execute {
             val f = runCatching { contentResolver.openFileDescriptor(uri, "r")!!.use { fd -> java.io.FileInputStream(fd.fileDescriptor).channel.use { Dng.read(it.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, it.size())) } } }.getOrNull()
-                ?: runCatching { picture(uri) }.getOrNull()
+                ?: runCatching { picture(ImageDecoder.createSource(contentResolver, uri)) { contentResolver.openInputStream(uri)!! } }.getOrNull()
             val raw = f?.raw == true || contentResolver.getType(uri) != "image/x-adobe-dng"
             ui.post {
                 wait(false)
@@ -325,14 +355,16 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
     private fun shrink(d: ImageDecoder, info: ImageDecoder.ImageInfo) { val long = max(info.size.width, info.size.height); if (long > 4080) d.setTargetSize(info.size.width * 4080 / long, info.size.height * 4080 / long) }
-    private fun picture(uri: Uri): Frame {
-        val b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
+    /** Reads an ordinary picture. [cut] makes it 4:3, for a camera that only takes other shapes. */
+    private fun picture(from: ImageDecoder.Source, cut: Boolean = false, file: () -> java.io.InputStream): Frame {
+        val b = ImageDecoder.decodeBitmap(from) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; d.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB)); shrink(d, info)
         }
         require(b.width >= 64 && b.height >= 64)
-        val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
-        return PictureFrame(px, b.width, b.height).also { f -> f.exif = runCatching {
-            contentResolver.openInputStream(uri)!!.use { s -> val e = ExifInterface(s); if (e.getAttribute(ExifInterface.TAG_SOFTWARE) == "Silverlab") f.about = e.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION); KEEP.mapNotNull { k -> e.getAttribute(k)?.let { k to it } }.toMap() } }.getOrDefault(emptyMap()) }
+        val (x, y, w, h) = if (!cut) intArrayOf(0, 0, b.width, b.height) else if (b.width > b.height) area(b.width, b.height, null) else area(b.height, b.width, null).let { (y, x, h, w) -> intArrayOf(x, y, w, h) }
+        val px = IntArray(w * h); b.getPixels(px, 0, w, x, y, w, h)
+        return PictureFrame(px, w, h).also { f -> f.exif = runCatching {
+            file().use { s -> val e = ExifInterface(s); if (e.getAttribute(ExifInterface.TAG_SOFTWARE) == "Silverlab") f.about = e.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION); KEEP.mapNotNull { k -> e.getAttribute(k)?.let { k to it } }.toMap() } }.getOrDefault(emptyMap()) }
     }
     @Deprecated("Fine for a plain Activity") override fun onActivityResult(code: Int, result: Int, data: Intent?) { if (code == 3) return binned(result == RESULT_OK); data?.data?.let { if (code == 2) addLut(it) else load(it) } }
 
@@ -373,7 +405,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     /** How to ease the edges of [f], if a very wide lens took it and it hasn't been done. */
-    private fun easing(f: Frame) = if (f.raw && prefs.getBoolean("ease", true)) Look.ease(f.exif[ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM]?.toInt() ?: 0, back = false) else null
+    private fun easing(f: Frame) = if (prefs.getBoolean("ease", true)) Look.ease(f.exif[ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM]?.toInt() ?: 0, back = false) else null
 
     /** Gets a photo ready to edit, unless the last one still fits. Runs in the darkroom. */
     private fun desk(f: Frame, film: Film, ev: Float): Desk {
@@ -498,7 +530,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         finder = TextureView(this).apply {
             surfaceTextureListener = this@MainActivity; contentDescription = "Viewfinder. Tap to focus."; var from = 0f
             setOnTouchListener { v, e -> if (e.action == MotionEvent.ACTION_DOWN) from = e.x else if (e.action == MotionEvent.ACTION_UP && pose != null && abs(e.x - from) > dp(56)) nextPose(if (e.x < from) 1 else -1) else if (e.action == MotionEvent.ACTION_UP) {
-                camera.lenses.getOrNull(lens)?.let { l -> val (x, y) = (e.x / v.width to e.y / v.height).let { (x, y) -> Look.ease(easy(l))?.let { Look.bend(it, x, y, 3f, 4f) } ?: (x to y) }; val at = Look.move(Look.place(l.turn, l.front), x, y); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }; v.performClick()
+                camera.lenses.getOrNull(lens)?.let { l -> val (x, y) = (e.x / v.width to e.y / v.height).let { (x, y) -> Look.ease(easy(l))?.let { Look.bend(it, x, y, v.width.toFloat(), v.height.toFloat()) } ?: (x to y) }; val at = Look.move(Look.place(live.rotation, l.front), x, y); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }; v.performClick()
                 marker.x = e.x - marker.width / 2; marker.y = e.y - marker.height / 2
                 marker.animate().cancel(); marker.alpha = 1f; marker.animate().alpha(0f).setStartDelay(900).duration = 200
             }; true }
@@ -519,14 +551,19 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         modeButton = button("") { mode(!video) }.apply { setPadding(0, 0, 0, 0) }
 
         thumbBox = FrameLayout(this).apply { addView(thumb, dp(56), dp(56)); addView(busy, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)) }
-        val finderBox = object : FrameLayout(this) {
-            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w) * 4 / 3, MeasureSpec.EXACTLY))
+        finderBox = object : FrameLayout(this) {
+            /** As wide as the screen, unless that leaves no room for the buttons under it. */
+            override fun onMeasure(w: Int, h: Int) {
+                val wide = live.rotation % 180 == 0; shootStrip.measure(w, 0); val top = max(dp(96), MeasureSpec.getSize(h) - shootStrip.measuredHeight - dp(40 + 72)); var x = MeasureSpec.getSize(w); var y = if (wide) x * 3 / 4 else x * 4 / 3
+                if (y > top) { y = top; x = if (wide) y * 4 / 3 else y * 3 / 4 }
+                super.onMeasure(MeasureSpec.makeMeasureSpec(x, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(y, MeasureSpec.EXACTLY))
+            }
         }.apply { addView(finder); addView(grid, -1, -1); addView(outline, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(56) }); addView(marker, dp(64), dp(64))
             addView(poseBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(72) }) }
         topBar = HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false; addView(bar(flashButton, button("Timer off") {}.apply { setOnClickListener { cancelTimer(); timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 }; text = if (timer == 0) "Timer off" else "Timer $timer s" } }, gap(), button("Photos") { openGallery() }, button("Settings") { openSettings() }, button("Guide") { guide.visibility = View.VISIBLE }.apply { contentDescription = "Film guide" })) }
         val main = column(
             topBar.sized(-1, dp(48)),
-            finderBox.sized(-1, -2),
+            finderBox.sized(-1, -2).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL },
             exposure({ ev = it; live.ev = it }, {}).first.sized(-1, dp(40)),
             shootStrip.sized(-1, -2),
             bar(bar(thumbBox.sized(dp(56), dp(56)), room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)),
@@ -545,8 +582,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             screens.forEach { it.importantForAccessibility = if (it === top) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         }
         setContentView(root); choose(film)
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); viewer.isShown -> viewer.visibility = View.GONE; gallery.isShown -> gallery.visibility = View.GONE; poser.isShown -> poser.visibility = View.GONE; settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
+        if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(0, ::back)
     }
+    @android.annotation.SuppressLint("GestureBackNavigation") @Deprecated("Only for Android 12 and older") override fun onBackPressed() = back()
+    private fun back() { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); viewer.isShown -> viewer.visibility = View.GONE; gallery.isShown -> gallery.visibility = View.GONE; poser.isShown -> poser.visibility = View.GONE; settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
 
     private fun lensFlash() = camera.lenses.getOrNull(lens)?.flash == true
     private fun showFlash() {
@@ -598,16 +637,16 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             text = if (about.isEmpty()) name else android.text.SpannableString("$name\n$about").apply { setSpan(android.text.style.ForegroundColorSpan(MUTED), name.length, length, 0); setSpan(android.text.style.RelativeSizeSpan(.87f), name.length, length, 0) }
             setOnClickListener { pick(v) } }, -1, -2) } })
         fun put(change: android.content.SharedPreferences.Editor.() -> Unit) { prefs.edit().apply(change).apply() }
-        val lighter = prefs.getBoolean("lighter", false)
+        val lighter = prefs.getBoolean("lighter", false); val plain = camera.lenses.filter { !it.raw }.takeIf { it.isNotEmpty() }?.let { l -> (if (l.size == 1) "The ${l[0].label} lens doesn't" else "These lenses don't") + " share RAW, so Silverlab starts from the phone's own picture" + if (l.size == 1) "" else ": ${l.joinToString { it.label }}" }
 
-        title("Photos"); choice(listOf(Triple(false, "JPEG only", ""), Triple(true, "JPEG and RAW", "Also keeps what the sensor saw, as a DNG file you can edit elsewhere. About 25 MB each")), saveRaw) { saveRaw = it; put { putBoolean("raw", it) } }
+        title("Photos"); choice(listOf(Triple(false, "JPEG only", ""), Triple(true, "JPEG and RAW", "Also keeps what the sensor saw, as a DNG file you can edit elsewhere. About 25 MB each" + if (plain == null) "" else ". Only for lenses that share RAW")), saveRaw) { saveRaw = it; put { putBoolean("raw", it) } }
         if (camera.lenses.any { Look.ease(it.mm) != null }) { title("Very wide lens"); choice(listOf(Triple(true, "Natural shapes", "People and faces near the edges aren't stretched. Straight lines there curve a little, and you see slightly less"), Triple(false, "Straight lines", "Better for buildings and rooms, but people near the edges look stretched")), prefs.getBoolean("ease", true)) { put { putBoolean("ease", it) } } }
         title("Grid lines"); choice(listOf(Triple(false, "Off", ""), Triple(true, "On", "")), grid.visibility == View.VISIBLE) { grid.visibility = if (it) View.VISIBLE else View.GONE; put { putBoolean("grid", it) } }
         title("Video size"); note("Storage counts the negative and the finished clip together.")
         choice(Quality.entries.map { q -> val known = prefs.getLong("bytes_${q.name}_$lighter", 0) > 0; Triple(q, "${q.label}, ${q.height * 4 / 3} x ${q.height}", if (!Live.fits(q)) "This phone can't record video this big, so a smaller size is used" else if (known) "${size(rate(q) * 60)} a minute, going by your last clip" else "Aims for about ${size(rate(q) * 60)} a minute") }, quality) { put { putString("quality", it.name) } }
         title("Frames a second"); choice(listOf(Triple(0, "Match the look", "24 for film, 30 for digicams and camcorders" + if (prefs.getBoolean("steady", false) && !lighter) ". This phone can't keep that up in RAW, so it uses ${Pace.STEADY}" else ""), Triple(12, "12", "Easier on the phone, and choppy like an early digicam clip"), Triple(24, "24", ""), Triple(30, "30", "")), prefs.getInt("fps", 0)) { put { putInt("fps", it) } }
         title("Sound"); choice(listOf(Triple(true, "On", ""), Triple(false, "Off", "")), prefs.getBoolean("sound", true)) { put { putBoolean("sound", it) } }
-        title("Where the picture comes from"); choice(listOf(Triple(false, "The sensor (RAW)", "Silverlab makes all the colour, exposure and noise decisions"), Triple(true, "The phone", "Less work for a phone that can't keep up. Uses the phone maker's processing: its colour, noise removal and white balance")), lighter) { put { putBoolean("lighter", it) }; openSettings() }
+        title("Where the picture comes from"); plain?.let { note("$it. Films still work, but very bright and very dark places keep less detail.") }; choice(listOf(Triple(false, "The sensor (RAW)", "Silverlab makes all the colour, exposure and noise decisions"), Triple(true, "The phone", "Less work for a phone that can't keep up. Uses the phone maker's processing: its colour, noise removal and white balance")), lighter) { put { putBoolean("lighter", it) }; openSettings() }
         title("Negatives"); note("A negative is what you filmed, before it gets a look. While you keep it, you can change the film and brightness of that clip.")
         choice(listOf(Triple(true, "Keep until I delete them", ""), Triple(false, "Delete once the clip is saved", "Saves storage, but that clip's look can't be changed any more")), prefs.getBoolean("keep", true)) { put { putBoolean("keep", it) } }
         title("Developing"); choice(listOf(Triple(false, "Straight away", ""), Triple(true, "Only while charging", "Saves battery and keeps the phone cooler. Long clips need Silverlab open while it charges")), prefs.getBoolean("patient", false)) { put { putBoolean("patient", it) }; Darkroom.go(this) }
@@ -764,7 +803,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         poseBar.layoutParams?.let { it.width = if (p == null) -2 else -1; poseBar.layoutParams = it }
     }
     /** Keeps the outline upright however the phone is held. */
-    private fun stand() { val s = if (turn % 180 == 0) 1f else .85f; outline.rotation = -turn.toFloat(); outline.scaleY = s; outline.scaleX = if (flipped) -s else s }
+    private fun stand() { val s = if (live.turn % 180 == 0) 1f else .85f; outline.rotation = -live.turn.toFloat(); outline.scaleY = s; outline.scaleX = if (flipped) -s else s }
     private fun nextPose(by: Int) { val now = pose ?: return; val set = poses.filter { it.scene == now.scene }; strike(set[(set.indexOf(now) + by).mod(set.size)]) }
 
     private fun buildPoser(): View {

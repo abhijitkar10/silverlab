@@ -5,7 +5,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "app.silverlab"
-        minSdk = 33   // live film preview needs RuntimeShader
+        minSdk = 30   // window insets, and moving photos to the bin, came with Android 11
         targetSdk = 36
         versionCode = 8
         versionName = "0.6"
