@@ -223,10 +223,11 @@ the RAW picture. Exposure looks at the RAW brightness, protects highlights, and 
 RAW isn't completely untouched, and an app can't change these:
 
 - The sensor joins its small pixels into 12-megapixel RAW frames before any app sees them.
-- On the Galaxy S26, the dark corners of the lens are already corrected in the RAW data.
+- On the Galaxy S26, the dark corners of the lens are already corrected in the RAW data. If a phone says it hasn't done that, Silverlab
+  brightens them with the lens map the phone provides.
 - The phone's autofocus and stabiliser move the lens.
 - The numbers that turn sensor colours into real colours are the ones the maker stores in the phone. Silverlab builds its
-  own colours on top of them. In files from other phones, if those numbers lead to a white balance far from the phone's own, Silverlab
+  own colours on top of them. On other phones, if those numbers lead to a white balance far from the phone's own, Silverlab
   uses the phone's.
 
 Choosing **The phone** in Settings uses the maker's full processing instead. The app says so if a lens can't stream RAW fast
