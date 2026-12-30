@@ -4,7 +4,7 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
 An Android camera that takes RAW photos and records video that look like film, an early 2000s digital camera or an old
-camcorder. Everything happens on the phone: no account, no internet, no ads ([privacy](src/main/assets/PRIVACY.txt)).
+camcorder. There's an early [iPhone version](#iphone) too, for photos only. Everything happens on the phone: no account, no internet, no ads ([privacy](src/main/assets/PRIVACY.txt)).
 
 ![One photo developed on the six films](docs/films.jpg)
 
@@ -42,7 +42,17 @@ keep less detail.
 The camera has only been tested on one real phone, a Galaxy S26 (Exynos) with Android 17, and on Android emulators. Reports from
 any other phone are welcome in [Issues](https://github.com/abhijitkar10/silverlab/issues).
 
+### iPhone
+
+The iPhone version has the same looks, poses and Auto edit, and starts from RAW photos too. It needs iOS 17, and has no video or
+photo browser yet. **It has never run on a real iPhone**, only in Apple's simulator, so expect problems.
+
+It isn't in the App Store. To try it you need a Mac with Xcode, and [ios/README.md](ios/README.md) has the steps. If you get it
+running, please say how it went in [Issues](https://github.com/abhijitkar10/silverlab/issues).
+
 ## Using it
+
+This describes the Android app.
 
 - Tap the picture to focus. Either volume key takes a photo. The buttons in its corner change lens.
 - Tap the exposure number to set it back to 0. Hold a film to read about it, or tap **All looks** for the guide.
@@ -253,7 +263,7 @@ Expect close relatives, not copies.
 
 ## Build and modify
 
-You need JDK 21 and the Android SDK (platform 36). The first build also fetches the Android NDK, CMake and libjxl, and takes a few
+For the iPhone app, see [ios/README.md](ios/README.md). For Android you need JDK 21 and the Android SDK (platform 36). The first build also fetches the Android NDK, CMake and libjxl, and takes a few
 minutes longer. With a phone connected:
 
     ./gradlew testDebugUnitTest installRelease
@@ -275,9 +285,13 @@ If you share your own version, use your own key and change `applicationId` in `b
 | `Merge.kt` | Lines up and merges dim-light bursts |
 | `Dng.kt`, `Ljpeg.kt`, `jxl.cpp`, `Frame.kt` | Reading RAW files and sensor data |
 | `Camera.kt`, `MainActivity.kt` | The camera and the screens |
+| `ios/` | The iPhone app, in Swift. It has its own copy of the looks and the engine |
 
 To add a film, copy one in `Films.kt`, change its numbers, then add it to `FILMS` and give it a row in `SHOTS`. The
 picker, viewfinder, Compare and guide pick it up from there, and the tests check that grey stays grey.
+
+If you change how pictures look, make the same change in `ios/Core`. `GoldenTest.kt` writes down what the Android engine makes of
+some invented scenes, and the iPhone check compares its own results with that. The top of the file has the command.
 
 ## Known limits
 
@@ -308,8 +322,8 @@ The example photos, and the ones the digicams were fitted to, are public domain 
 Five of the edit styles started from [Remotion's LUT recipes](https://github.com/remotion-dev/remotion/tree/main/packages/luts)
 by Jonny Burger, also MIT ([notice](src/main/assets/NOTICE.txt)).
 
-JPEG XL files are read by [libjxl](https://github.com/libjxl/libjxl), under the BSD licence. All notices are in
-[NOTICE.txt](src/main/assets/NOTICE.txt), and in the app under Settings.
+On Android, JPEG XL files are read by [libjxl](https://github.com/libjxl/libjxl), under the BSD licence. All notices are in
+[NOTICE.txt](src/main/assets/NOTICE.txt), and in both apps under Settings.
 
 The camcorders were measured from CC0 recordings on the Internet Archive:
 [out_20190702](https://archive.org/details/out_20190702) and
