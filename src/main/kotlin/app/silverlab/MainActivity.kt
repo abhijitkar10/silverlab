@@ -8,9 +8,14 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.*
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.media.AudioManager
 import android.media.ExifInterface
 import android.media.FaceDetector
+import android.media.MediaActionSound
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.*
 import android.provider.MediaStore
@@ -21,11 +26,14 @@ import android.util.Log
 import android.util.LruCache
 import android.util.Size
 import android.view.*
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -53,13 +61,19 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var thumb: ImageView
     private lateinit var busy: ProgressBar
     private lateinit var shutter: View
-    private lateinit var lensButton: TextView
+    private lateinit var lensBar: LinearLayout
+    private lateinit var blocked: LinearLayout
+    private lateinit var count: TextView
+    private lateinit var message: TextView
     private lateinit var flashButton: TextView
     private lateinit var grid: View
     private lateinit var outline: ImageView
     private lateinit var poseBar: LinearLayout
-    private lateinit var modeButton: TextView
-    private lateinit var topBar: View
+    private lateinit var photoTab: TextView
+    private lateinit var videoTab: TextView
+    private lateinit var modes: View
+    private lateinit var tools: View
+    private lateinit var looks: View
     private lateinit var thumbBox: View
     private lateinit var player: View
     private lateinit var tape: VideoView
@@ -126,6 +140,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private var shotStrength = 1f
     private var autoEdit = false
     private var editing = false
+    private var changed = false                     // whether the open photo has edits that aren't saved
+    private var catchBack: (Boolean) -> Unit = {}
+    private var screens = emptyList<View>()         // the camera first, then what can cover it
     /** The user's own LUT files. */
     private val luts = java.util.concurrent.CopyOnWriteArrayList<Grade>()
     /** What editing one photo needs: evened-out light, what's in it, and the grades ranked for it. */
@@ -151,8 +168,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             onRefused = { l, lighter -> ui.post { refused(l, lighter) } },
             onSlow = { ui.post(::steady) },
             onError = { ui.post { cut(); ready(); say(it) } })
-        build()
-        if (state == null) shared(intent)
+        build(); glow()
+        if (state == null) open(intent)
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) { turn = (o + 45) / 90 % 4 * 90; face() } }
         }.enable()
@@ -161,13 +178,24 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         if (state == null && rolling == 0L) Darkroom.negatives(this).filter { it["seconds"] == null && it["todo"] == null && it["failed"] == null }.let { if (it.isNotEmpty()) say("Found a clip that was cut short. Saving what there is."); it.forEach { n -> n.set("todo" to "1") } }
         ui.post(object : Runnable { override fun run() { status(); ui.postDelayed(this, 1000) } })
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); shared(intent) }
-    private fun shared(i: Intent) { if (i.action == Intent.ACTION_SEND) @Suppress("DEPRECATION") i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::load) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); open(intent) }
+    /** Starts where a shortcut, a shared picture or the phone's camera button asks. */
+    @Suppress("DEPRECATION") private fun open(i: Intent) {
+        if (rolling != 0L) return
+        fun camera(go: () -> Unit) = leave { unwatch(); screens.drop(1).forEach { it.visibility = View.GONE }; go() }
+        when (i.action) {
+            Intent.ACTION_SEND -> i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { u -> leave { load(u) } }
+            "app.silverlab.SELFIE" -> camera { mode(false); lens = max(0, camera.lenses.indexOfFirst { it.front }); start() }
+            "app.silverlab.VIDEO", MediaStore.INTENT_ACTION_VIDEO_CAMERA -> camera { mode(true) }
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA -> camera { mode(false) }
+            "app.silverlab.PHOTOS" -> camera { openGallery() }
+        }
+    }
 
     private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     override fun onRequestPermissionsResult(code: Int, p: Array<String>, r: IntArray) {
         if (code == 2) { if (p.isNotEmpty()) record(); return }         // with or without them
-        if (allowed()) start() else say("Silverlab needs the camera. Allow it in Settings, Apps, Silverlab.")
+        start()
     }
     override fun onResume() { super.onResume(); start(); Darkroom.onDone = ::developed; Darkroom.go(this); refresh() }
     override fun onConfigurationChanged(c: android.content.res.Configuration) { super.onConfigurationChanged(c); face() }
@@ -179,15 +207,19 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
 
     private fun start() {
-        if (!finder.isAvailable || !allowed() || resting) return
-        val all = camera.lenses
-        if (all.isEmpty()) return say("Silverlab can't find a camera on this phone")
-        ready(); lens %= all.size; lensButton.text = all[lens].label; showFlash()
+        block(); if (!finder.isAvailable || !allowed() || resting) return
+        val all = camera.lenses; if (all.isEmpty()) return
+        ready(); lens %= all.size; showLenses(); showFlash()
         longEdge = all[lens].longEdge; val l = all[lens]; val video = video; val rate = if (video) fps() else 30; val h = if (video) quality.height else 720; face()
         val unable = l.raw && !l.keeps(if (video) rate else 15); val phone = !l.raw || video && lighter() || l.label in slow || unable; late = false
         if (unable && slow.add("${l.label} $rate")) lighter(l)
         if (!l.raw && l.label !in slow && !prefs.getBoolean("plain ${l.label}", false)) { prefs.edit().putBoolean("plain ${l.label}", true).apply(); say("The ${l.label} lens doesn't share RAW, so Silverlab starts from the phone's own picture") }
         live.open(l.front, Look.ease(easy(l)), h * 4 / 3, h, if (phone) l.processed(h) else null, !l.raw && !video) { s -> camera.open(l, rate, video, s) }
+    }
+    /** Says why there's no picture, where the picture would be. */
+    private fun block() {
+        val why = if (!allowed()) "Silverlab needs the camera to show and take pictures." else if (camera.lenses.isEmpty()) "Silverlab can't find a camera on this phone. You can still open photos and give them a film." else null
+        blocked.visibility = if (why == null) View.GONE else View.VISIBLE; (blocked.getChildAt(0) as TextView).text = why; blocked.getChildAt(1).visibility = if (allowed()) View.GONE else View.VISIBLE
     }
     /** [l] didn't work as it was opened. First the viewfinder gives up RAW, then photos do, and then the lens itself goes. [lighter] is whether the viewfinder already had. */
     private fun refused(l: Lens, lighter: Boolean) {
@@ -221,19 +253,23 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private val tick = object : Runnable { override fun run() {
         if (left == 0) return expose()
-        hold.text = "${left--}"; hold.visibility = View.VISIBLE; ui.postDelayed(this, 1000)
+        count.text = "${left--}"; count.visibility = View.VISIBLE; if (prefs.getBoolean("beep", true)) beeper?.startTone(ToneGenerator.TONE_PROP_BEEP); ui.postDelayed(this, 1000)
     } }
+    private val beeper by lazy { runCatching { ToneGenerator(AudioManager.STREAM_SYSTEM, 70) }.getOrNull() }
+    private val sounds by lazy { MediaActionSound() }
+    /** The camera sounds, if they're turned on or the law where the phone was sold asks for them. */
+    private fun click(what: Int) { if (prefs.getBoolean("click", false) || Build.VERSION.SDK_INT >= 33 && MediaActionSound.mustPlayShutterSound()) sounds.play(what) }
     private fun counting() = ui.hasCallbacks(tick)
-    private fun cancelTimer() { if (counting()) { ui.removeCallbacks(tick); hold.visibility = View.GONE } }
-    private fun shoot() { if (rolling != 0L) cut() else if (counting()) cancelTimer() else if (shutter.isEnabled) { left = timer; tick.run() } }
+    private fun cancelTimer() { if (counting()) { ui.removeCallbacks(tick); count.visibility = View.GONE } }
+    private fun shoot() { if (rolling != 0L) cut() else if (counting()) cancelTimer() else if (shutter.isEnabled && allowed()) { left = timer; tick.run() } }
 
     private fun expose() {
-        hold.visibility = View.GONE
+        hold.visibility = View.GONE; count.visibility = View.GONE
         if (video) return record()
         val lit = lensFlash() && (flash == 2 || flash == 1 && light < 5); val frames = camera.lenses.getOrNull(lens)?.takeIf { it.raw && !lit }?.let { room(Merge.frames(light), it.size.width * it.size.height, Runtime.getRuntime().maxMemory()) } ?: 1
         if (pending >= if (frames > 1) 1 else 3) return say("Still developing. Try again in a moment.")   // bursts need a lot of memory
         if (frames > 1 || lit) { hold.text = "Hold still"; hold.visibility = View.VISIBLE }
-        shutter.isEnabled = false; shutter.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        shutter.isEnabled = false; shutter.performHapticFeedback(HapticFeedbackConstants.CONFIRM); click(MediaActionSound.SHUTTER_CLICK)
         finder.animate().alpha(.3f).setDuration(60).withEndAction { finder.animate().alpha(1f).duration = 120 }
         camera.shoot(turn, frames, lit, if (saveRaw) ({ create("dng", "image/x-adobe-dng")?.let { contentResolver.openOutputStream(it) } }) else null)
     }
@@ -260,12 +296,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         live.start(n, fps(), q.bits, sound && mic, l.realtime) { good ->
             if (good) { n.set("todo" to "1", "order" to n.name); val s = n["seconds"]!!.toFloat(); if (s > 5) prefs.edit().putLong("bytes_${q.name}_${lighter()}", (n["bytes"]!!.toLong() / s).toLong()).apply() }
             ui.post {
-                rolling = 0; late = false; Darkroom.rolling = false; camera.roll(false, white = false); dress(); hold.visibility = View.GONE; if (!good) return@post say("Nothing was recorded")
+                rolling = 0; late = false; Darkroom.rolling = false; camera.roll(false, white = false); click(MediaActionSound.STOP_VIDEO_RECORDING); dress(); hold.visibility = View.GONE; if (!good) return@post say("Nothing was recorded")
                 reel = n; clip = null; refresh(); Darkroom.go(this); status()
                 if (prefs.getBoolean("patient", false) && !Darkroom.charging(this)) say("This clip will be developed when the phone is charging")
             }
         }
-        shutter.performHapticFeedback(HapticFeedbackConstants.CONFIRM); dress(); clock.run()
+        shutter.performHapticFeedback(HapticFeedbackConstants.CONFIRM); click(MediaActionSound.START_VIDEO_RECORDING); dress(); clock.run()
     }
     private val clock = object : Runnable { override fun run() {
         if (rolling == 0L) return
@@ -293,17 +329,26 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     /** Ends a clip, if there is one. */
     private fun cut() { if (rolling != 0L) live.stop() }
 
-    private fun mode(v: Boolean) { video = v; lamp = false; camera.light(false); cancelTimer(); dress(); status(); start(); if (v && !prefs.getBoolean("told", false)) openCosts() }
+    private fun mode(v: Boolean) { if (v == video) return; video = v; lamp = false; camera.light(false); cancelTimer(); dress(); status(); start(); if (v && !prefs.getBoolean("told", false)) openCosts() }
     /** Matches the controls to photo mode, video mode or recording, when only stop, zoom and exposure stay. */
     private fun dress() {
-        val on = rolling != 0L; finder.keepScreenOn = on
-        listOf(topBar, shootStrip, thumbBox, modeButton, poseBar).forEach { it.visibility = if (on) View.INVISIBLE else View.VISIBLE }
+        val on = rolling != 0L; awake()
+        listOf(tools, looks, thumbBox, modes, poseBar).forEach { it.visibility = if (on) View.INVISIBLE else View.VISIBLE }
         shutter.background = GradientDrawable().apply { if (on) cornerRadius = dp(12).toFloat() else shape = GradientDrawable.OVAL; setColor(if (video) RED else TEXT); setStroke(dp(5), LINE) }
         shutter.contentDescription = if (on) "Stop recording" else if (video) "Start recording" else "Take photo"
-        modeButton.text = if (video) "Photo" else "Video"; modeButton.contentDescription = "Switch to ${modeButton.text}"; showFlash()
+        mark(photoTab, !video); mark(videoTab, video); showFlash(); showLenses()
     }
-    /** The next lens. While recording, only zoom on the camera in use. */
-    private fun nextLens() { val all = camera.lenses; if (all.isEmpty()) return; val id = all[lens % all.size].id; do lens = (lens + 1) % all.size while (rolling != 0L && all[lens].id != id); start() }
+    /** Keeps the screen on for two minutes after the last touch, so it doesn't go dark while you arrange a pose. */
+    private fun awake() { finder.keepScreenOn = true; ui.removeCallbacks(doze); ui.postDelayed(doze, 120_000) }
+    private val doze = Runnable { finder.keepScreenOn = rolling != 0L }
+    override fun onUserInteraction() { super.onUserInteraction(); awake() }
+    private fun glow() { window.attributes = window.attributes.apply { screenBrightness = if (prefs.getBoolean("bright", false)) 1f else -1f } }
+    /** A button for each lens, widest first. While recording, only those that need no other camera. */
+    private fun showLenses() {
+        val now = camera.lenses.getOrNull(lens) ?: return; val some = camera.lenses.filter { rolling == 0L || it.id == now.id }.sortedBy { if (it.front) 10_000 else it.mm }
+        if (lensBar.tag != some) { lensBar.tag = some; lensBar.removeAllViews(); some.forEach { l -> lensBar.addView(tab(l.label) { if (camera.lenses.getOrNull(lens) !== l) { lens = camera.lenses.indexOf(l); start() } }.apply { contentDescription = "${l.label} lens" }) } }
+        some.forEachIndexed { i, l -> (lensBar.getChildAt(i) as TextView).let { mark(it, l === now); it.setTextColor(TEXT) } }; lensBar.visibility = if (some.size > 1) View.VISIBLE else View.GONE
+    }
     override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
         if (code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP || covered) return super.onKeyDown(code, e)
         if (e.repeatCount == 0) shoot(); return true
@@ -350,7 +395,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 if (f is RawFrame && f.exif["Model"] == Build.MODEL) camera.lenses.find { it.longEdge == max(f.width, f.height) && abs(it.focal * 1000 - (f.exif["FocalLength"]?.substringBefore('/')?.toFloat() ?: 0f)) < 5 }?.let { f.exif += "FocalLengthIn35mmFilm" to "${it.mm}" }
                 // A photo from this app already has its film, and perhaps its edit.
                 val about = (f as? PictureFrame)?.about
-                shotUri = uri; shotGrade = if (autoEdit && about?.endsWith("%") != true) BEST else PLAIN; develop(f, if (about != null) ORIGINAL else film, 0f, save = false); openReview()
+                shotUri = uri; shotGrade = if (autoEdit && about?.endsWith("%") != true) BEST else PLAIN; develop(f, if (about != null) ORIGINAL else film, 0f, save = false); changed = false; openReview()
             }
         }
     }
@@ -419,7 +464,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun develop(f: Frame, film: Film, ev: Float, save: Boolean) {
-        shot = f; shotFilm = film; shotEv = ev; val grade = shotGrade; val strength = shotStrength; wait(true)
+        shot = f; shotFilm = film; shotEv = ev; changed = !save; val grade = shotGrade; val strength = shotStrength; wait(true)
         val mine = ++job
         darkroom.execute {
             // Skip looks the user has already moved past; never skip a new photo.
@@ -437,8 +482,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 done?.onSuccess { (pick, p) ->
                     if (save) { p.uri?.let { small.put("$it", Bitmap.createScaledBitmap(p.bitmap, 512, 512 * p.bitmap.height / p.bitmap.width, true)) } ?: say("Couldn't save the photo. Is storage full?"); shotUri = p.uri; refresh() }
                     if (mine == job) {
-                        val bmp = p.bitmap; print = p; reviewPhoto.photo = bmp; saveCopy.visibility = if (save) View.INVISIBLE else View.VISIBLE
-                        if (pick != null) { shotGrade = pick.grade; shotStrength = pick.strength }; showGrades()
+                        val bmp = p.bitmap; print = p; reviewPhoto.photo = bmp; if (save) changed = false
+                        if (pick != null) { shotGrade = pick.grade; shotStrength = pick.strength }; showGrades(); showSave()
                     }
                 }?.onFailure { Log.e("Silverlab", "Couldn't develop", it); say("Couldn't develop that photo") }
             }
@@ -459,19 +504,31 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         } } }.onFailure { Log.w("Silverlab", "No camera details saved", it) }
         return uri.takeIf { ok }
     }
-    private fun say(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    /** Shows a message over whatever is open, for as long as it takes to read. Android's own pop-ups cut anything over two lines. */
+    private fun say(s: String) {
+        message.visibility = View.VISIBLE; message.text = s; ui.removeCallbacks(hush)
+        ui.postDelayed(hush, getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(2000 + 60 * s.length, AccessibilityManager.FLAG_CONTENT_TEXT).toLong())
+    }
+    private val hush = Runnable { message.visibility = View.GONE }
 
     // ---- Interface ----
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun label(s: String, size: Float = 14f, colour: Int = TEXT, bold: Boolean = false) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(colour); if (bold) typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        text = s; textSize = size; setTextColor(colour); if (bold) typeface = Typeface.create(Typeface.DEFAULT, 600, false); isAccessibilityHeading = size == 20f
     }
     private fun button(s: String, tap: () -> Unit) = label(s).apply {
         gravity = Gravity.CENTER; minWidth = dp(48); minHeight = dp(48); setPadding(dp(12), 0, dp(12), 0); clickable(tap)
     }
     private fun View.clickable(tap: () -> Unit) {
         val v = TypedArrayHelper.ripple(context); foreground = v; isFocusable = true; setOnClickListener { tap() }
+        accessibilityDelegate = object : View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(v: View, n: AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(v, n); n.className = Button::class.java.name } }
+    }
+    /** One of a few choices side by side. [mark] underlines the one in use. */
+    private fun tab(s: String, tap: () -> Unit) = button(s, tap).apply { setPadding(dp(8), 0, dp(8), 0); maxLines = 1 }
+    private fun mark(v: TextView, on: Boolean) {
+        v.isSelected = on; v.setTextColor(if (on) TEXT else MUTED)
+        v.background = if (on) LayerDrawable(arrayOf(ColorDrawable(TEXT))).apply { setLayerGravity(0, Gravity.BOTTOM); setLayerHeight(0, dp(2)); setLayerInset(0, dp(8), 0, dp(8), dp(8)) } else null
     }
     private object TypedArrayHelper {
         fun ripple(c: android.content.Context) = c.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground)).run { getDrawable(0).also { recycle() } }
@@ -482,7 +539,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun <V : View> V.sized(w: Int, h: Int, weight: Float = 0f): V { layoutParams = LinearLayout.LayoutParams(w, h, weight); return this }
 
     /** Row of things to pick from: a name, a line about it that [hint] can replace, and an underline on the chosen one. */
-    private inner class Strip<T>(val name: (T) -> String, val about: (T) -> String, val hold: (T) -> Unit = {}, val pick: (T) -> Unit) : HorizontalScrollView(this@MainActivity) {
+    private inner class Strip<T>(val name: (T) -> String, val about: (T) -> String, val hold: ((T) -> Unit)? = null, val pick: (T) -> Unit) : HorizontalScrollView(this@MainActivity) {
         private val row = bar()
         private var items = emptyList<T>()
         private var hinted = emptyList<T>()
@@ -492,7 +549,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             items = new; hinted = emptyList(); row.removeAllViews()
             new.forEach { f ->
                 row.addView(column(label(name(f), 15f, bold = true), label(about(f), 12f, MUTED), View(context).sized(-1, dp(2)).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(6) })
-                    .apply { setPadding(dp(8), dp(8), dp(8), 0); clickable { pick(f) }; setOnLongClickListener { hold(f); true } })
+                    .apply { setPadding(dp(8), dp(8), dp(8), 0); clickable { pick(f) }; hold?.let { h -> setOnLongClickListener { h(f); true } } })
             }
         }
         fun hint(f: List<T>, text: String) { if (f != hinted) { hinted = f; items.forEachIndexed { i, x -> ((row.getChildAt(i) as ViewGroup).getChildAt(1) as TextView).apply {
@@ -503,19 +560,22 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             if (x === f) post { smoothScrollTo(cell.left - (width - cell.width) / 2, 0) }
         }
     }
-    private fun films(pick: (Film) -> Unit) = Strip({ it.name }, { if (it === ORIGINAL) "No film added" else "Like ${it.like}" }, pick = pick).apply { fill(LOOKS) }
+    private fun films(pick: (Film) -> Unit) = Strip({ it.name }, { if (it === ORIGINAL) "No film added" else "Like ${it.like}" }, ::openGuide, pick).apply { fill(LOOKS) }
 
     private fun slider(name: String, steps: Int, start: Int, text: (Int) -> String, onMove: (Int) -> Unit, onDone: (Int) -> Unit): Pair<View, SeekBar> {
-        val value = label(text(start), 13f, MUTED).apply { minWidth = dp(64); gravity = Gravity.END }
+        val value = label(text(start), 13f, MUTED).apply { minWidth = dp(64); gravity = Gravity.END or Gravity.CENTER_VERTICAL; contentDescription = "Reset ${name.lowercase()}" }
         val seek = SeekBar(this).apply {
-            max = steps; progress = start; contentDescription = name
+            max = steps; progress = start; contentDescription = name; stateDescription = text(start)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { value.text = text(p); if (user) onMove(p) }
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
+                    value.text = text(p); value.setTextColor(if (p == start) MUTED else TEXT); stateDescription = text(p); if (user) { if (p == start) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); onMove(p) }
+                }
                 override fun onStartTrackingTouch(s: SeekBar) {}
                 override fun onStopTrackingTouch(s: SeekBar) = onDone(s.progress)
             })
         }
-        return bar(label(name, 13f, MUTED), seek.sized(0, dp(40), 1f), value).apply { setPadding(dp(16), 0, dp(16), 0) } to seek
+        value.clickable { if (seek.progress != start) { seek.progress = start; onMove(start); onDone(start) } }
+        return bar(label(name, 13f, MUTED), seek.sized(0, -1, 1f), value.sized(-2, -1)).apply { setPadding(dp(16), 0, dp(16), 0) } to seek
     }
     private fun exposure(onMove: (Float) -> Unit, onDone: (Float) -> Unit) = slider("Exposure", 40, 20,
         { if (it == 20) "0 EV" else String.format(Locale.US, "%+.1f EV", (it - 20) / 10f) }, { onMove((it - 20) / 10f) }, { onDone((it - 20) / 10f) })
@@ -528,64 +588,87 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun build() {
         finder = TextureView(this).apply {
-            surfaceTextureListener = this@MainActivity; contentDescription = "Viewfinder. Tap to focus."; var from = 0f
-            setOnTouchListener { v, e -> if (e.action == MotionEvent.ACTION_DOWN) from = e.x else if (e.action == MotionEvent.ACTION_UP && pose != null && abs(e.x - from) > dp(56)) nextPose(if (e.x < from) 1 else -1) else if (e.action == MotionEvent.ACTION_UP) {
-                camera.lenses.getOrNull(lens)?.let { l -> val (x, y) = (e.x / v.width to e.y / v.height).let { (x, y) -> Look.ease(easy(l))?.let { Look.bend(it, x, y, v.width.toFloat(), v.height.toFloat()) } ?: (x to y) }; val at = Look.move(Look.place(live.rotation, l.front), x, y); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }; v.performClick()
-                marker.x = e.x - marker.width / 2; marker.y = e.y - marker.height / 2
+            surfaceTextureListener = this@MainActivity; contentDescription = "Viewfinder. Tap to focus."; val from = PointF()
+            fun focus(v: View, tx: Float, ty: Float) {
+                camera.lenses.getOrNull(lens)?.let { l -> val (x, y) = (tx / v.width to ty / v.height).let { (x, y) -> Look.ease(easy(l))?.let { Look.bend(it, x, y, v.width.toFloat(), v.height.toFloat()) } ?: (x to y) }; val at = Look.move(Look.place(live.rotation, l.front), x, y); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }
+                marker.x = tx - marker.width / 2; marker.y = ty - marker.height / 2
                 marker.animate().cancel(); marker.alpha = 1f; marker.animate().alpha(0f).setStartDelay(900).duration = 200
-            }; true }
+            }
+            setOnTouchListener { v, e ->
+                if (e.action == MotionEvent.ACTION_DOWN) from.set(e.x, e.y)
+                else if (e.action == MotionEvent.ACTION_UP) { val across = e.x - from.x; if (hypot(across, e.y - from.y) < dp(16)) { focus(v, e.x, e.y); v.performClick() } else if (pose != null && abs(across) > dp(56)) nextPose(if (across < 0) 1 else -1) }
+                true
+            }
         }
-        marker = View(this).apply { alpha = 0f; background = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setStroke(dp(2), HINT) } }
+        // Yellow and white both vanish on a bright scene, so these have a dark edge.
+        fun edge(wide: Int, colour: Int) = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setStroke(dp(wide), colour) }
+        marker = View(this).apply { alpha = 0f; background = LayerDrawable(arrayOf(edge(4, 0x99000000.toInt()), edge(2, HINT))).apply { setLayerInset(1, dp(1), dp(1), dp(1), dp(1)) } }
+        count = label("", 96f, bold = true).apply { visibility = View.GONE; setShadowLayer(dp(8).toFloat(), 0f, 0f, Color.BLACK); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE }
+        blocked = column(label("", 15f).apply { gravity = Gravity.CENTER }, button("Allow camera") {
+            // Android only asks twice. After that, the answer has to be changed in its settings.
+            if (shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1) else startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }.apply { background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(TEXT) }; setTextColor(BG) }.sized(-2, dp(48)).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+            .apply { gravity = Gravity.CENTER; setPadding(dp(32), 0, dp(32), 0); setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
         hold = label("", 15f, bold = true).apply { visibility = View.GONE; setPadding(dp(12), dp(6), dp(12), dp(6)); background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(BG) }; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         flashButton = button("") { if (video) { lamp = !lamp; camera.light(lamp) } else { flash = (flash + 1) % 3; prefs.edit().putInt("flash", flash).apply() }; showFlash() }
         grid = object : View(this) {
-            val ink = android.graphics.Paint().apply { color = 0x73FFFFFF; strokeWidth = dp(1).toFloat() }
-            override fun onDraw(c: android.graphics.Canvas) { for (i in 1..2) { val x = width * i / 3f; val y = height * i / 3f; c.drawLine(x, 0f, x, height.toFloat(), ink); c.drawLine(0f, y, width.toFloat(), y, ink) } }
+            val dark = Paint().apply { color = 0x59000000; strokeWidth = dp(3).toFloat() }; val ink = Paint().apply { color = 0xB3FFFFFF.toInt(); strokeWidth = dp(1).toFloat() }
+            override fun onDraw(c: Canvas) { for (p in listOf(dark, ink)) for (i in 1..2) { val x = width * i / 3f; val y = height * i / 3f; c.drawLine(x, 0f, x, height.toFloat(), p); c.drawLine(0f, y, width.toFloat(), y, p) } }
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO; visibility = if (prefs.getBoolean("grid", false)) View.VISIBLE else View.GONE }
         shootStrip = films(::choose); buildPoses()
         thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo or video"; clickable { items.firstOrNull()?.let(::view) ?: openGallery() } }
         room = label("", 12f, MUTED).apply { setPadding(dp(8), 0, dp(4), 0) }
         busy = ProgressBar(this).apply { visibility = View.GONE }
-        shutter = View(this).apply { setOnClickListener { shoot() } }
-        lensButton = button("1x") { nextLens() }.apply { setPadding(0, 0, 0, 0); maxLines = 1; contentDescription = "Switch lens"; background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setStroke(dp(1), LINE) } }
-        modeButton = button("") { mode(!video) }.apply { setPadding(0, 0, 0, 0) }
+        shutter = View(this).apply {
+            setOnClickListener { shoot() }; var stops = false
+            // Photos are taken as the finger lands, to catch the moment. Stopping a video waits for it to lift.
+            setOnTouchListener { v, e ->
+                if (e.action == MotionEvent.ACTION_DOWN) { stops = rolling != 0L; v.alpha = .5f; v.animate().alpha(1f).duration = 200; if (!stops) v.performClick() }
+                else if (e.action == MotionEvent.ACTION_UP && stops) v.performClick()
+                true
+            }
+        }
+        lensBar = bar().apply { setBackgroundColor(0x99000000.toInt()) }
+        photoTab = tab("Photo") { mode(false) }; videoTab = tab("Video") { mode(true) }; modes = bar(photoTab, videoTab)
 
         thumbBox = FrameLayout(this).apply { addView(thumb, dp(56), dp(56)); addView(busy, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)) }
         finderBox = object : FrameLayout(this) {
             /** As wide as the screen, unless that leaves no room for the buttons under it. */
             override fun onMeasure(w: Int, h: Int) {
-                val wide = live.rotation % 180 == 0; shootStrip.measure(w, 0); val top = max(dp(96), MeasureSpec.getSize(h) - shootStrip.measuredHeight - dp(40 + 72)); var x = MeasureSpec.getSize(w); var y = if (wide) x * 3 / 4 else x * 4 / 3
+                val wide = live.rotation % 180 == 0; looks.measure(w, 0); val top = max(dp(96), MeasureSpec.getSize(h) - looks.measuredHeight - dp(48 + 48 + 76)); var x = MeasureSpec.getSize(w); var y = if (wide) x * 3 / 4 else x * 4 / 3
                 if (y > top) { y = top; x = if (wide) y * 4 / 3 else y * 3 / 4 }
                 super.onMeasure(MeasureSpec.makeMeasureSpec(x, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(y, MeasureSpec.EXACTLY))
             }
-        }.apply { addView(finder); addView(grid, -1, -1); addView(outline, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(56) }); addView(marker, dp(64), dp(64))
-            addView(poseBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(72) }) }
-        topBar = HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false; addView(bar(flashButton, button("Timer off") {}.apply { setOnClickListener { cancelTimer(); timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 }; text = if (timer == 0) "Timer off" else "Timer $timer s" } }, gap(), button("Photos") { openGallery() }, button("Settings") { openSettings() }, button("Guide") { guide.visibility = View.VISIBLE }.apply { contentDescription = "Film guide" })) }
+        }.apply { addView(finder); addView(grid, -1, -1); addView(outline, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(48); bottomMargin = dp(48) }); addView(marker, dp(64), dp(64))
+            addView(poseBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM)); addView(lensBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(72) })
+            addView(count, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)); addView(blocked, -1, -1) }
+        tools = HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false; addView(bar(flashButton, button("Timer off") {}.apply { setOnClickListener { cancelTimer(); timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 }; text = if (timer == 0) "Timer off" else "Timer $timer s" } }, gap(), button("Photos") { openGallery() }, button("Settings") { openSettings() })) }
+        looks = bar(button("All looks") { openGuide() }, View(this).apply { setBackgroundColor(LINE) }.sized(1, dp(32)), shootStrip.sized(0, -2, 1f))
         val main = column(
-            topBar.sized(-1, dp(48)),
             finderBox.sized(-1, -2).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL },
-            exposure({ ev = it; live.ev = it }, {}).first.sized(-1, dp(40)),
-            shootStrip.sized(-1, -2),
-            bar(bar(thumbBox.sized(dp(56), dp(56)), room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)),
-                bar(gap(), modeButton.sized(-2, dp(48)), gap(), lensButton.sized(dp(56), dp(48))).sized(0, -2, 1f)).apply { setPadding(dp(24), 0, dp(24), 0) }.sized(-1, 0, 1f),
+            tools.sized(-1, dp(48)), exposure({ ev = it; live.ev = it }, {}).first.sized(-1, dp(48)), looks.sized(-1, -2),
+            bar(bar(thumbBox.sized(dp(56), dp(56)), room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)), bar(gap(), modes).sized(0, dp(48), 1f)).apply { setPadding(dp(16), 0, dp(16), 0) }.sized(-1, 0, 1f),
         )
+        message = label("", 15f).apply { visibility = View.GONE; setPadding(dp(16), dp(12), dp(16), dp(12)); background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(SURFACE); setStroke(dp(1), LINE) }; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE; setOnClickListener { hush.run() } }
         guide = buildGuide(); review = buildReview(); compare = buildCompare(); player = buildPlayer(); settings = page(); costs = page(); gallery = buildGallery(); poser = buildPoser(); viewer = buildViewer(); dress()
+        screens = listOf(main, settings, poser, gallery, viewer, player, costs, review, compare, guide)
+        screens.zip(listOf("Camera", "Settings", "Poses", "Photos", "Photo", "Video", "Before you film", "Edit", "Compare", "Film guide")).forEach { (v, name) -> v.accessibilityPaneTitle = name }
         val root = FrameLayout(this).apply {
-            setBackgroundColor(BG); addView(main); addView(settings); addView(poser); addView(gallery); addView(viewer); addView(player); addView(costs); addView(review); addView(compare); addView(guide)
+            setBackgroundColor(BG); screens.forEach(::addView); addView(message, FrameLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(56), dp(16), 0) })
             setOnApplyWindowInsetsListener { v, i -> val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()); v.setPadding(b.left, b.top, b.right, b.bottom); WindowInsets.CONSUMED }
         }
         // Screen readers should only find the top screen, not the ones behind it.
-        val screens = listOf(main, settings, poser, gallery, viewer, player, costs, review, compare, guide)
         root.viewTreeObserver.addOnGlobalLayoutListener {
             val top = screens.last { it.visibility == View.VISIBLE }
-            covered = top !== main; rest()
+            if (covered != (top !== main)) { covered = !covered; catchBack(covered) }; rest()
             screens.forEach { it.importantForAccessibility = if (it === top) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         }
         setContentView(root); choose(film)
-        if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(0, ::back)
+        // Only while something covers the camera, so that swiping back from the camera shows the home screen behind it.
+        if (Build.VERSION.SDK_INT >= 33) { val go = android.window.OnBackInvokedCallback(::back); catchBack = { on -> if (on) onBackInvokedDispatcher.registerOnBackInvokedCallback(0, go) else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(go) } }
     }
     @android.annotation.SuppressLint("GestureBackNavigation") @Deprecated("Only for Android 12 and older") override fun onBackPressed() = back()
-    private fun back() { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); viewer.isShown -> viewer.visibility = View.GONE; gallery.isShown -> gallery.visibility = View.GONE; poser.isShown -> poser.visibility = View.GONE; settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
+    private fun back() { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> leave(); costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); viewer.isShown -> viewer.visibility = View.GONE; gallery.isShown -> if (picked.isEmpty()) gallery.visibility = View.GONE else unpick(); poser.isShown -> poser.visibility = View.GONE; settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
 
     private fun lensFlash() = camera.lenses.getOrNull(lens)?.flash == true
     private fun showFlash() {
@@ -607,7 +690,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         frame = ImageView(this).apply { contentDescription = "A frame of the clip"; setBackgroundColor(BG) }
         clipStrip = films { f -> clipStrip.select(f); clipFilm = f; tryOut() }; val (row, seek) = exposure({}, { v -> clipEv = v; tryOut() }); clipSeek = seek
         redoText = label("", 13f, MUTED); redoButton = button("Develop") { reel?.let { n -> n.set("film" to clipFilm.name, "ev" to clipEv, "todo" to "now", "order" to System.nanoTime(), "failed" to null); Darkroom.go(this); redoButton.visibility = View.INVISIBLE; status() } }
-        redo = column(bar(redoText.sized(0, -2, 1f), redoButton).apply { setPadding(dp(16), 0, dp(4), 0); minimumHeight = dp(48) }, row.sized(-1, dp(40)), clipStrip.sized(-1, -2), Space(this).sized(1, dp(16)))
+        redo = column(bar(redoText.sized(0, -2, 1f), redoButton).apply { setPadding(dp(16), 0, dp(4), 0); minimumHeight = dp(48) }, row.sized(-1, dp(48)), clipStrip.sized(-1, -2), Space(this).sized(1, dp(16)))
         return column(bar(button("Close") { unwatch() }, gap(), button("Share") { clip?.let { share(it, "video/mp4") } ?: say("This clip isn't developed yet") }).sized(-1, dp(48)),
             FrameLayout(this).apply { addView(tape, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)); addView(frame, -1, -1) }.sized(-1, 0, 1f), redo).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
     }
@@ -642,6 +725,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         title("Photos"); choice(listOf(Triple(false, "JPEG only", ""), Triple(true, "JPEG and RAW", "Also keeps what the sensor saw, as a DNG file you can edit elsewhere. About 25 MB each" + if (plain == null) "" else ". Only for lenses that share RAW")), saveRaw) { saveRaw = it; put { putBoolean("raw", it) } }
         if (camera.lenses.any { Look.ease(it.mm) != null }) { title("Very wide lens"); choice(listOf(Triple(true, "Natural shapes", "People and faces near the edges aren't stretched. Straight lines there curve a little, and you see slightly less"), Triple(false, "Straight lines", "Better for buildings and rooms, but people near the edges look stretched")), prefs.getBoolean("ease", true)) { put { putBoolean("ease", it) } } }
         title("Grid lines"); choice(listOf(Triple(false, "Off", ""), Triple(true, "On", "")), grid.visibility == View.VISIBLE) { grid.visibility = if (it) View.VISIBLE else View.GONE; put { putBoolean("grid", it) } }
+        title("Brighter screen"); choice(listOf(Triple(false, "Off", ""), Triple(true, "On", "Easier to see in the sun. Uses more battery and warms the phone")), prefs.getBoolean("bright", false)) { put { putBoolean("bright", it) }; glow() }
+        title("Timer beep"); choice(listOf(Triple(true, "On", ""), Triple(false, "Off", "")), prefs.getBoolean("beep", true)) { put { putBoolean("beep", it) } }
+        title("Shutter sound"); choice(listOf(Triple(false, "Off", "Some countries require it, so some phones play it anyway"), Triple(true, "On", "")), prefs.getBoolean("click", false)) { put { putBoolean("click", it) } }
         title("Video size"); note("Storage counts the negative and the finished clip together.")
         choice(Quality.entries.map { q -> val known = prefs.getLong("bytes_${q.name}_$lighter", 0) > 0; Triple(q, "${q.label}, ${q.height * 4 / 3} x ${q.height}", if (!Live.fits(q)) "This phone can't record video this big, so a smaller size is used" else if (known) "${size(rate(q) * 60)} a minute, going by your last clip" else "Aims for about ${size(rate(q) * 60)} a minute") }, quality) { put { putString("quality", it.name) } }
         title("Frames a second"); choice(listOf(Triple(0, "Match the look", "24 for film, 30 for digicams and camcorders" + if (prefs.getBoolean("steady", false) && !lighter) ". This phone can't keep that up in RAW, so it uses ${Pace.STEADY}" else ""), Triple(12, "12", "Easier on the phone, and choppy like an early digicam clip"), Triple(24, "24", ""), Triple(30, "30", "")), prefs.getInt("fps", 0)) { put { putInt("fps", it) } }
@@ -679,6 +765,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         override fun hashCode() = (reel?.name ?: "$uri").hashCode()
     }
     private var items = emptyList<Item>()
+    private var months = emptyList<Pair<Int, String>>()   // where each month starts in items
+    private val picked = LinkedHashSet<Item>()
+    private var binning = emptyList<Item>()
     private var at: Item? = null
     @Volatile private var visit = 0
     private val shelf = Executors.newFixedThreadPool(3)
@@ -692,11 +781,11 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             all += Item(u, reels.find { it["clip"] == "$u" }, type, if (c.isNull(2)) c.getLong(3) * 1000 else c.getLong(2), (c.getLong(4) / 1000).toInt(), c.getInt(5))
         } } }.onFailure { Log.w("Silverlab", "Can't list photos", it) }
         reels.filter { it["clip"] == null }.forEach { all += Item(null, it, "video/mp4", taken(it), it["seconds"]?.toFloat()?.toInt() ?: 0) }
-        all.sortByDescending { it.taken }
+        all.sortByDescending { it.taken }; val month = SimpleDateFormat("MMM yyyy", Locale.getDefault()); val starts = all.indices.map { it to month.format(Date(all[it].taken)) }.distinctBy { it.second }
         ui.post {
             if (mine != visit) return@post
-            val was = items.indexOf(at); items = all; (cells.adapter as BaseAdapter).notifyDataSetChanged()
-            tally.text = if (all.isEmpty()) "No photos yet" else if (all.size == 1) "1 photo or video" else "${all.size} photos and videos"
+            val was = items.indexOf(at); items = all; months = starts; picked.retainAll(all.toSet())
+            showPicked()
             thumb.setImageDrawable(null); all.firstOrNull()?.let { i -> face(i) { if (items.firstOrNull() == i) thumb.setImageBitmap(it) } }
             if (viewer.visibility == View.VISIBLE) (all.find { it.uri != null && it.uri == show } ?: all.find { it == at } ?: all.getOrNull(was.coerceIn(0, max(0, all.size - 1))))?.let { if (it != at || it.uri != at?.uri) view(it) else at = it } ?: run { viewer.visibility = View.GONE }
         }
@@ -722,6 +811,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             if (i.face != item?.face) picture.setImageDrawable(null); item = i
             note.text = if (i.video) length(i.seconds) else "RAW"; note.visibility = if (i.video || i.type.endsWith("dng")) View.VISIBLE else View.GONE
             contentDescription = "${if (i.video) "Video" else if (i.type.endsWith("dng")) "RAW photo" else "Photo"}, ${date(i.taken)}"
+            isSelected = i in picked; picture.alpha = if (isSelected) .5f else 1f; foreground = if (isSelected) GradientDrawable().apply { setStroke(dp(4), TEXT) } else null
             face(i) { if (item?.face == i.face) picture.setImageBitmap(it) }
         }
     }
@@ -729,16 +819,41 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         tally = label("", 14f, MUTED).apply { gravity = Gravity.CENTER }
         cells = GridView(this).apply {
             numColumns = 3; horizontalSpacing = dp(2); verticalSpacing = dp(2); isDrawSelectorOnTop = true; isFastScrollEnabled = true; clipToPadding = false; setPadding(0, 0, 0, dp(16))
-            adapter = object : BaseAdapter() {
+            adapter = object : BaseAdapter(), SectionIndexer {
+                override fun getSections() = months.map { it.second }.toTypedArray<Any>()
+                override fun getPositionForSection(s: Int) = months.getOrNull(s)?.first ?: 0
+                override fun getSectionForPosition(p: Int) = max(0, months.indexOfLast { it.first <= p })
                 override fun getCount() = items.size
                 override fun getItem(i: Int) = items[i]
                 override fun getItemId(i: Int) = i.toLong()
                 override fun getView(i: Int, old: View?, parent: ViewGroup) = (old as? Cell ?: Cell()).apply { show(items[i]) }
             }
-            setOnItemClickListener { _, _, i, _ -> items.getOrNull(i)?.let(::view) }
+            setOnItemClickListener { _, _, i, _ -> items.getOrNull(i)?.let { if (picked.isEmpty()) view(it) else pick(it) } }
+            setOnItemLongClickListener { _, _, i, _ -> items.getOrNull(i)?.let(::pick); true }
         }
-        return column(bar(button("Camera") { gallery.visibility = View.GONE }, tally.sized(0, -2, 1f), button("Open other") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 1) }).sized(-1, dp(48)),
-            cells.sized(-1, 0, 1f)).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+        plainBar = bar(button("Camera") { gallery.visibility = View.GONE }, tally.sized(0, -2, 1f), button("Open other") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 1) })
+        chosen = label("", 15f, bold = true); pickedBar = bar(button("Cancel") { unpick() }, chosen.sized(0, -2, 1f), button("Share") { sharePicked() }, button("Delete") { bin(picked.toList()) }).apply { visibility = View.GONE }
+        return column(plainBar.sized(-1, dp(48)), pickedBar.sized(-1, dp(48)), cells.sized(-1, 0, 1f)).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+    }
+    private lateinit var plainBar: View
+    private lateinit var pickedBar: View
+    private lateinit var chosen: TextView
+    private fun pick(i: Item) { if (!picked.remove(i)) picked += i; showPicked() }
+    private fun unpick() { picked.clear(); showPicked() }
+    private fun showPicked() {
+        tally.text = if (items.isEmpty()) "No photos yet" else (if (items.size == 1) "1 photo or video" else "${items.size} photos and videos") + "\nHold one to select"
+        chosen.text = "${picked.size} selected"; pickedBar.visibility = if (picked.isEmpty()) View.GONE else View.VISIBLE; plainBar.visibility = if (picked.isEmpty()) View.VISIBLE else View.GONE; (cells.adapter as BaseAdapter).notifyDataSetChanged()
+    }
+    private fun sharePicked() {
+        val ready = picked.filter { it.uri != null }; if (ready.size < picked.size) say(if (ready.isEmpty()) "These clips aren't developed yet" else "Clips that aren't developed yet are left out"); if (ready.isEmpty()) return
+        val mime = if (ready.all { it.video }) "video/*" else if (ready.none { it.video }) "image/*" else "*/*"
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).setType(mime).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(ready.map { it.uri!! })).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+    }
+    /** Moves [some] to the phone's bin, which asks first. Clips that aren't developed have nothing to put there, so those are deleted, after asking. */
+    private fun bin(some: List<Item>) {
+        val (raw, made) = some.partition { it.uri == null }
+        fun rest() { if (made.isEmpty()) return unpick(); binning = made; startIntentSenderForResult(MediaStore.createTrashRequest(contentResolver, made.map { it.uri!! }, true).intentSender, 3, null, 0, 0, 0) }
+        if (raw.isEmpty()) rest() else warn(if (raw.size == 1) "Delete the clip that isn't developed?" else "Delete ${raw.size} clips that aren't developed?", "There's no other copy.") { raw.forEach { remove(it.reel!!) }; rest() }
     }
     /** Shows every photo, with the one that was open in view. */
     private fun openGallery() {
@@ -748,14 +863,21 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     /** One photo or clip at a time. */
     private fun buildViewer(): View {
-        viewed = ZoomView(this).apply { onSwipe = { step -> items.getOrNull(items.indexOf(at) + step)?.let(::view) } }
+        viewed = ZoomView(this).apply {
+            onSwipe = { step -> items.getOrNull(items.indexOf(at) + step)?.let(::view) }
+            // For people who can't swipe, or can't see where.
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(v: View, n: AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(v, n); n.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, "Next photo")); n.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, "Previous photo")) }
+                override fun performAccessibilityAction(v: View, action: Int, args: Bundle?) = when (action) { AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> { onSwipe?.invoke(1); true }; AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> { onSwipe?.invoke(-1); true }; else -> super.performAccessibilityAction(v, action, args) }
+            }
+        }
         viewedWhen = label("", 15f, bold = true).apply { gravity = Gravity.CENTER }; viewedLook = label("", 13f, MUTED).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         viewerBusy = ProgressBar(this).apply { visibility = View.GONE }
         fun film() { at?.let { reel = it.reel; clip = it.uri; watch() } }
         play = button("Play") { film() }.apply { background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(BG); setStroke(dp(1), LINE) }; minWidth = dp(88) }
         rework = button("") { val i = at ?: return@button; if (i.video) film() else if (i.uri == shotUri && shot != null) openReview() else load(i.uri!!) }
         val send = button("Share") { at?.let { i -> i.uri?.let { share(it, i.type) } ?: say("This clip isn't developed yet") } }
-        val bin = button("Delete") { val i = at ?: return@button; if (i.uri == null) warn("Delete this clip?", "It isn't developed yet, so there's no other copy.") { remove(i.reel!!) } else startIntentSenderForResult(MediaStore.createTrashRequest(contentResolver, listOf(i.uri), true).intentSender, 3, null, 0, 0, 0) }
+        val bin = button("Delete") { at?.let { bin(listOf(it)) } }
         return column(bar(button("Camera") { viewer.visibility = View.GONE; gallery.visibility = View.GONE }, column(viewedWhen, viewedLook).sized(0, -2, 1f), button("All photos") { openGallery() }).sized(-1, dp(48)),
             FrameLayout(this).apply { addView(viewed, -1, -1); addView(play, FrameLayout.LayoutParams(-2, dp(48), Gravity.CENTER)); addView(viewerBusy, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)) }.sized(-1, 0, 1f),
             bar(rework.sized(0, -1, 1f), send.sized(0, -1, 1f), bin.sized(0, -1, 1f)).sized(-1, dp(56))).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
@@ -774,7 +896,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
     /** The phone's own dialog has moved the open photo to the bin, or not. */
-    private fun binned(done: Boolean) { if (!done) return; at?.reel?.let { n -> warn("Delete its negative too?", "That frees ${size(n.file.length())}. If you keep it, you can still make this clip again under Stored negatives in Settings.") { remove(n) } }; refresh() }
+    private fun binned(done: Boolean) {
+        if (!done) return; val reels = binning.mapNotNull { it.reel }; unpick(); refresh(); if (reels.isEmpty()) return; val one = reels.size == 1
+        warn(if (one) "Delete its negative too?" else "Delete their ${reels.size} negatives too?", "That frees ${size(reels.sumOf { it.file.length() })}. If you keep ${if (one) "it, you can still make this clip" else "them, you can still make these clips"} again under Stored negatives in Settings.") { reels.forEach(::remove) }
+    }
 
     /** Shown once, before the first video. */
     // ---- Poses ----
@@ -800,7 +925,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         pose = p; flipped = false; outline.setImageBitmap(p?.let { drawn(it) }); stand()
         val words = poseBar.getChildAt(0) as ViewGroup; (words.getChildAt(0) as TextView).text = p?.name ?: "Poses"; (words.getChildAt(1) as TextView).text = p?.tip
         listOf(words.getChildAt(1), poseBar.getChildAt(1), poseBar.getChildAt(2)).forEach { it.visibility = if (p == null) View.GONE else View.VISIBLE }
-        poseBar.layoutParams?.let { it.width = if (p == null) -2 else -1; poseBar.layoutParams = it }
+        (poseBar.layoutParams as? FrameLayout.LayoutParams)?.let { it.width = if (p == null) -2 else -1; it.gravity = if (p == null) Gravity.BOTTOM else Gravity.TOP; poseBar.layoutParams = it }
     }
     /** Keeps the outline upright however the phone is held. */
     private fun stand() { val s = if (live.turn % 180 == 0) 1f else .85f; outline.rotation = -live.turn.toFloat(); outline.scaleY = s; outline.scaleX = if (flipped) -s else s }
@@ -854,27 +979,37 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         reviewBusy = ProgressBar(this).apply { visibility = View.GONE }
         reviewStrip = films { f -> shot?.let { reviewStrip.select(f); develop(it, f, shotEv, save = false) } }
         gradeStrip = Strip({ it.name }, { it.about }, ::dropLut, ::grade)
-        fun keep(then: (Uri) -> Unit) {
-            val b = print ?: return; saveCopy.visibility = View.INVISIBLE
-            darkroom.execute { val new = b.uri == null; val u = b.uri ?: write(b); b.uri = u; ui.post { if (u == null) { saveCopy.visibility = View.VISIBLE; say("Couldn't save the photo. Is storage full?") } else { if (new) refresh(u); then(u) } } }
-        }
-        saveCopy = button("Save copy") { keep { say("Saved as a new photo") } }
+        saveCopy = button("Save copy") { keep { say("Saved as a new photo") } }.apply { background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(TEXT) }; setTextColor(BG); visibility = View.INVISIBLE }
         val (row, seek) = exposure({}, { v -> shot?.let { develop(it, shotFilm, v, save = false) } }); reviewSeek = seek
         val (strength, amount) = slider("Strength", 100, 100, { "$it%" }, {}, { v -> shotStrength = v / 100f; if (shotGrade !== PLAIN) shot?.let { develop(it, shotFilm, shotEv, save = false) } }); strengthSeek = amount
-        val film = button("Film") { tabs(false) }; val edit = button("Auto edit") { tabs(true) }
+        val film = tab("Film") { tabs(false) }; val edit = tab("Auto edit") { tabs(true) }
         val always = button("") {}; fun say() { always.text = if (autoEdit) "New photos: edited" else "New photos: film only" }; say()
         always.setOnClickListener { autoEdit = !autoEdit; prefs.edit().putBoolean("edit", autoEdit).apply(); say() }
         tabs = { on ->
-            editing = on; film.setTextColor(if (on) MUTED else TEXT); edit.setTextColor(if (on) TEXT else MUTED); film.isSelected = !on; edit.isSelected = on
+            editing = on; mark(film, !on); mark(edit, on)
             for (v in listOf(row, reviewStrip)) v.visibility = if (on) View.GONE else View.VISIBLE
             for (v in listOf(strength, gradeStrip, always)) v.visibility = if (on) View.VISIBLE else View.GONE
             // The first look at a photo's edits applies the best one.
             if (on) { val f = shot; showGrades(); if (f != null && shotGrade === PLAIN && desk?.frame !== f) grade(BEST) }
         }
         return column(
-            bar(button("Close") { review.visibility = View.GONE }, reviewBusy.sized(dp(24), dp(24)), gap(), saveCopy, button("Compare") { openCompare() }, button("Share") { keep { share(it, "image/jpeg") } }).sized(-1, dp(48)),
-            reviewPhoto.sized(-1, 0, 1f), bar(film, edit, gap(), always).sized(-1, dp(48)), row.sized(-1, dp(48)), strength.sized(-1, dp(48)), reviewStrip.sized(-1, -2), gradeStrip.sized(-1, -2), Space(this).sized(1, dp(16)),
+            bar(button("Close") { leave() }, reviewBusy.sized(dp(24), dp(24)), gap(), button("Compare") { openCompare() }, button("Share") { keep { share(it, "image/jpeg") } }).sized(-1, dp(48)),
+            reviewPhoto.sized(-1, 0, 1f), bar(film, edit, gap(), always).apply { setPadding(dp(8), 0, 0, 0) }.sized(-1, dp(48)), row.sized(-1, dp(48)), strength.sized(-1, dp(48)), reviewStrip.sized(-1, -2), gradeStrip.sized(-1, -2), column(saveCopy.sized(-1, dp(48))).apply { setPadding(dp(16), dp(12), dp(16), dp(12)) },
         ).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+    }
+    /** Saves the open photo as a new one, unless it already is. */
+    private fun keep(then: (Uri) -> Unit) {
+        val b = print ?: return; saveCopy.visibility = View.INVISIBLE
+        darkroom.execute { val new = b.uri == null; val u = b.uri ?: write(b); b.uri = u; ui.post { if (u == null) say("Couldn't save the photo. Is storage full?") else { if (print === b) changed = false; if (new) refresh(u); then(u) }; showSave() } }
+    }
+    private fun showSave() { saveCopy.visibility = if (print?.uri == null && (changed || shotFilm !== ORIGINAL || shotGrade !== PLAIN)) View.VISIBLE else View.INVISIBLE }
+    /** Leaves the edit screen, but asks first if that would lose something. */
+    private fun leave(then: () -> Unit = {}) {
+        fun go() { changed = false; review.visibility = View.GONE; then() }
+        if (!changed) return go()
+        AlertDialog.Builder(this).setTitle("Save your edit as a copy?").setMessage("If you don't, these changes are lost.")
+            .setPositiveButton("Save copy") { _, _ -> darkroom.execute { ui.post { keep { go() } } } }        // after any change still being developed
+            .setNegativeButton("Discard") { _, _ -> go() }.setNeutralButton("Keep editing", null).show()
     }
     /** What the open photo can be developed as. Finished pictures can also stay as they are. */
     private fun looks() = if (shot is PictureFrame) listOf(ORIGINAL) + LOOKS else LOOKS
@@ -927,11 +1062,13 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
 
+    private val pages = HashMap<Film, View>()
+    private fun openGuide(f: Film? = null) { guide.visibility = View.VISIBLE; val list = (guide as ViewGroup).getChildAt(1) as ScrollView; list.post { list.scrollTo(0, pages[f]?.top ?: 0) } }
     private fun buildGuide(): View {
         fun rule() = View(this).apply { setBackgroundColor(LINE) }.sized(-1, 1)
         val list = column().apply { setPadding(dp(16), 0, dp(16), dp(32)) }
         list.addView(label("Which look for which shot", 20f, bold = true).apply { setPadding(0, dp(8), 0, dp(4)) })
-        list.addView(label("Tap a row to use that look.", 14f, MUTED).apply { setPadding(0, 0, 0, dp(8)) })
+        list.addView(label("Tap a row to use that look. On the camera screen, hold a film to read about it.", 14f, MUTED).apply { setPadding(0, 0, 0, dp(8)) })
         SHOTS.forEach { (what, f) ->
             list.addView(bar(label(what, 15f).sized(0, -2, 1f), label(f.name, 15f, bold = true)).apply { minimumHeight = dp(48); clickable { choose(f); guide.visibility = View.GONE } }); list.addView(rule())
         }
@@ -945,7 +1082,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 list.addView(label("The camcorders", 20f, bold = true).apply { setPadding(0, dp(32), 0, dp(4)) })
                 list.addView(label("Home movies on small film and three kinds of tape. They work for photos too. Video in any look records at 4:3 with sound, and you can change its look afterwards.", 14f, MUTED))
             }
-            list.addView(label(f.name, 16f, bold = true).apply { setPadding(0, dp(16), 0, 0) })
+            list.addView(label(f.name, 16f, bold = true).apply { setPadding(0, dp(16), 0, 0); pages[f] = this })
             list.addView(label("Like ${f.like}", 13f, MUTED))
             list.addView(label("Best for: ${f.best}\nAvoid: ${f.avoid}\nExposure: ${f.tip}", 14f).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, dp(6), 0, dp(16)) }); list.addView(rule())
         }
