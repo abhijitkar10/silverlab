@@ -8,6 +8,7 @@ into the app and leave out `ios/Core/Tests`. Everything has internal access, so 
 - Sensor data is `[UInt16]`, without padding at the end of rows: exactly `width * height` numbers. Wrong sizes stop the app.
 - `Engine.develop` answers in the frame's own orientation. `Frame.rotation` is how far to turn it clockwise.
 - Every call blocks, uses all cores, and may be made from any thread. Keep them off the main one.
+- Use an optimised build to judge speed: without optimisation the engine is many times slower.
 - `film` is compared by identity: always pass `PORTRAIT`, `LOOKS[i]` and so on.
 
 Two names that meet others inside SwiftUI files: `Scene` here is the class below, so write `some SwiftUI.Scene` for the app's
@@ -48,6 +49,7 @@ final class RawFrame: Frame {
 
 ```swift
 final class FullFrame: Frame {                              // three colours at every pixel: ProRAW and other merged RAW. raw is true
+    let data: [UInt16], black: [Float], white: Float, gains: [Float], matrix: [Float]
     init(data: [UInt16], width: Int, height: Int, black: [Float], white: Float, gains: [Float], matrix: [Float], ev: Float, rotation: Int)     // data is RGBRGB, black has 3
     static func balanced(data: [UInt16], width: Int, height: Int, black: [Float], white: Float, eye: Eye, ev: Float, rotation: Int) -> FullFrame
 }
@@ -194,3 +196,9 @@ enum Look {
 
 `numbers` has the uniforms of the Kotlin shader by name: `sat mono slide edge clip um soft tape smear late ring sway bits` (one
 number each) and `balance bw hal rough contrast grey slope m0 m1 m2 d0 d1 d2 s0 s1 s2 w0 w1 w2` (three each).
+
+## Checking
+
+`cd ios && swift run -c release Check` compares everything with what the Kotlin made (`Tests/golden`) and tries good and damaged files.
+`Check speed` times a 12 megapixel photo, `Check dng <files>` says what the reader makes of real ones. New references come from
+`GoldenTest.kt`, run with `-Dgolden=<file>`.

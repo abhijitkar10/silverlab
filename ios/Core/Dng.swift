@@ -90,7 +90,7 @@ enum Dng {
                 do {
                     let x0 = i % across * tw, y0 = i / across * th, tall = min(th, h - y0), part = try b.part(whole(try starts.value(i)), whole(try sizes.value(i))); var y = y0
                     if packing == JPEG { try Ljpeg.read(part, wide: tw * n, tall: tall) { put(x0, y, $0); y += 1 } }
-                    else if packing == JXL { try jxl(part, wide: tw, tall: tall, n, bits) { put(x0, y, $0); y += 1 } }
+                    else if packing == JXL { try jxl(part, wide: tw, tall: tall, n) { put(x0, y, $0); y += 1 } }
                     else {
                         let row = Plane<UInt16>(tw * n), length = (tw * n * bits + 7) / 8
                         for r in 0..<min(tall, part.count / length) { let bytes = part.baseAddress! + r * length
@@ -131,8 +131,9 @@ enum Dng {
 
     /// Unpacks a tile of JPEG XL with the system's own reader, `wide` pixels of `n` numbers at a time. It hands back what was stored, without
     /// touching the colours, but stretched to fill 8, 10 or 16 bits.
-    private static func jxl(_ file: UnsafeRawBufferPointer, wide: Int, tall: Int, _ n: Int, _ bits: Int, row: (UnsafeMutablePointer<UInt16>) -> Void) throws {
-        guard let source = CGImageSourceCreateWithData(Data(file) as CFData, nil), CGImageSourceGetType(source) as String? == "public.jpeg-xl", let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == wide && image.height >= tall,
+    private static func jxl(_ file: UnsafeRawBufferPointer, wide: Int, tall: Int, _ n: Int, row: (UnsafeMutablePointer<UInt16>) -> Void) throws {
+        guard let source = CGImageSourceCreateWithData(Data(file) as CFData, nil), CGImageSourceGetType(source) as String? == "public.jpeg-xl",
+              let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any], let bits = about[kCGImagePropertyDepth] as? Int, 1...16 ~= bits, let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == wide && image.height >= tall,
               image.colorSpace?.numberOfComponents == n, !image.bitmapInfo.contains(.floatComponents), let data = image.dataProvider?.data as Data?, data.count >= image.bytesPerRow * image.height - (image.bytesPerRow - (wide * image.bitsPerPixel + 7) / 8) else { throw Damaged() }
         let deep = image.bitsPerComponent, order = image.byteOrderInfo, step = image.bitsPerPixel / deep, out = Plane<UInt16>(wide * n), shift = 16 - bits
         let packed = image.pixelFormatInfo == .RGB101010 && order == .order32Little && n == 3

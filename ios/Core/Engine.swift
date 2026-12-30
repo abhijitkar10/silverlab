@@ -225,17 +225,21 @@ enum Engine {
         init(_ f: Frame, _ film: Film, _ gain: Float, _ light: [Float]?) {
             let w = f.width / Q, h = f.height / Q, stock = Engine.stock(film: film), px = Float(max(f.width, f.height)) / film.frameUm / Float(Q), raw = f.raw, q = f.small
             precondition(light == nil || light!.count == w * h, "The light map is for another frame size")
+            // Pixels are read through plain pointers: counting references to a shared object from every thread takes longer than the sums.
+            let map = light.map { l in Plane(w * h) { l[$0] } }, lit = map?.p; defer { withExtendedLifetime(map) {} }
             let exposed = q.withUnsafeBufferPointer { q in (0..<3).map { c in let balance = film.balance[c]
-                return Plane(w * h) { let o = $0 * 3; return q[o + c] * unclip(raw, q[o], q[o + 1], q[o + 2]) * gain * (light?[$0] ?? 1) * balance } } }
+                return Plane<Float>(w * h) { let o = $0 * 3; return q[o + c] * unclip(raw, q[o], q[o + 1], q[o + 2]) * gain * (lit?[$0] ?? 1) * balance } } }
             glow = (0..<3).map { c in
                 let k = film.halation[c], e = exposed[c]; if k == 0 { return nil }
                 let near = blur(e, w, h, max(0.3, 70 * px)), far = blur(e, w, h, max(0.3, 260 * px))
-                let g = Plane(w * h) { 0.6 * near[$0] + 0.4 * far[$0] }
+                let g = near; for i in 0..<w * h { g[i] = 0.6 * near[i] + 0.4 * far[i] }
                 for i in 0..<w * h { e[i] = (e[i] + k * g[i]) / (1 + k) }
                 return g
             }
-            if let m = film.bw { x = [Plane(w * h) { stock.x(0, m[0] * exposed[0][$0] + m[1] * exposed[1][$0] + m[2] * exposed[2][$0]) }] }
-            else { x = (0..<3).map { c in Plane(w * h) { stock.x(c, exposed[c][$0]) } } }
+            let r = exposed[0].p, g = exposed[1].p, b = exposed[2].p
+            if let m = film.bw { let m0 = m[0], m1 = m[1], m2 = m[2]; x = [Plane(w * h) { stock.x(0, m0 * r[$0] + m1 * g[$0] + m2 * b[$0]) }] }
+            else { x = (0..<3).map { c in let e = exposed[c].p; return Plane(w * h) { stock.x(c, e[$0]) } } }
+            withExtendedLifetime(exposed) {}
             self.w = w; self.h = h; self.stock = stock; self.px = px
         }
         /// `x` after developer has diffused about 35um sideways.
@@ -245,8 +249,9 @@ enum Engine {
     /// Quick 1/`Q`-size version without grain, for comparing films.
     static func proof(f: Frame, film: Film, gain: Float, light: [Float]? = nil) -> [UInt32] {
         if film == ORIGINAL { return original(f as! PictureFrame, gain, light, Q) }
-        let b = Bath(f, film, gain, light), x = b.x, mono = film.bw != nil
-        var out = (0..<b.w * b.h).map { mono ? b.stock.mono(x[0][$0]) : b.stock.colour(x[0][$0], x[1][$0], x[2][$0], 0, 0, 0) }
+        let b = Bath(f, film, gain, light), x = b.x.map(\.p), stock = b.stock, r = x[0], g = x.count > 1 ? x[1] : r, u = x.last!, mono = film.bw != nil
+        var out = Plane(b.w * b.h) { mono ? stock.mono(r[$0]) : stock.colour(r[$0], g[$0], u[$0], 0, 0, 0) }.array
+        withExtendedLifetime(b) {}
         if let t = film.digital?.tape { out.withUnsafeMutableBufferPointer { tape($0.baseAddress!, b.w, b.h, f.rotation, t, f.seed) } }
         return out
     }
@@ -290,20 +295,20 @@ enum Engine {
         guard let f = f as? RawFrame, f.ev < 7 else { return nil }
         let w = f.width / Q, h = f.height / Q, noise = f.noise, q = f.small
         let soft = q.withUnsafeBufferPointer { q in (0..<3).map { c in blur(Plane(w * h) { q[$0 * 3 + c] }, w, h, 2) } }
-        let y = Plane(w * h) { luma(soft[0][$0], soft[1][$0], soft[2][$0]) }
+        let s0 = soft[0].p, s1 = soft[1].p, s2 = soft[2].p, y = Plane(w * h) { luma(s0[$0], s1[$0], s2[$0]) }
         let trust = Plane(w * h) { let y = max(1e-6, y[$0]); return clamp((noise[f.step(light: y)] / y - 0.04) * 8, 0, 1) }
-        for s in soft { for i in 0..<w * h { s[i] -= y[i] } }
+        for i in 0..<w * h { s0[i] -= y[i]; s1[i] -= y[i]; s2[i] -= y[i] }
         return soft + [trust]
     }
     @inline(__always) private static func luma(_ r: Float, _ g: Float, _ b: Float) -> Float { 0.2627 * r + 0.678 * g + 0.0593 * b }
     private static func settle(_ rgb: UnsafeMutablePointer<Float>, _ calm: [Plane<Float>], _ w: Int, _ h: Int, _ y0: Int, _ y1: Int, _ across: Across) {
-        let gw = w / Q, gh = h / Q, line = Lines(calm, gw, gh), l = line.p
+        let gw = w / Q, gh = h / Q, line = Lines(calm, gw, gh), l = line.p, at = across.u.p, share = across.fx.p
         for y in y0..<y1 {
             line.move(to: y)
             for x in 0..<w {
                 let k = across.mix(l + 3 * (gw + 1), x); if k == 0 { continue }
                 let i = ((y - y0) * w + x) * 3, bright = luma(rgb[i], rgb[i + 1], rgb[i + 2])
-                for c in 0..<3 { let u = l + c * (gw + 1) + across.u[x], fx = across.fx[x]; rgb[i + c] = max(0, rgb[i + c] * (1 - k) + k * (bright + u[0] * (1 - fx) + u[1] * fx)) }
+                for c in 0..<3 { let u = l + c * (gw + 1) + at[x], fx = share[x]; rgb[i + c] = max(0, rgb[i + c] * (1 - k) + k * (bright + u[0] * (1 - fx) + u[1] * fx)) }
             }
         }
     }
@@ -334,19 +339,20 @@ enum Engine {
         if film == ORIGINAL { return original(f as! PictureFrame, gain, light, 1) }
         let w = f.width, h = f.height, seed = seed ?? f.seed, raw = f.raw
         let bath = Bath(f, film, gain, light), stock = bath.stock, n = stock.layers, glow = bath.glow, spent = bath.spent()
-        let tiles = grain(film, film.frameUm / Float(max(w, h))).tiles, gw = bath.w, gh = bath.h, across = Across(w), calm = Engine.calm(f)
+        let crystals = grain(film, film.frameUm / Float(max(w, h))), tiles = crystals.tiles.map(\.p), t0 = tiles[0], t1 = tiles[1], t2 = tiles[2], gw = bath.w, gh = bath.h, across = Across(w), calm = Engine.calm(f)
         // Digital cameras ease off sharpening in the dark, where it would mostly sharpen noise.
         let edge = film.digital != nil && raw ? film.edge * clamp(f.ev / 7, 0.2, 1) : film.edge
-        let hal = film.halation, bal = film.balance, mix = film.bw, N = Grain.N
+        let hal = film.halation, h0 = hal[0], h1 = hal[1], h2 = hal[2], b0 = film.balance[0], b1 = film.balance[1], b2 = film.balance[2], mono = film.bw != nil
+        let mix = film.bw ?? [0, 0, 0], m0 = mix[0], m1 = mix[1], m2 = mix[2], N = Grain.N, table = stock.table.p
         let maps = glow + spent + [light.map { l in Plane(gw * gh) { l[$0] } }]
         var out = [UInt32](unsafeUninitializedCapacity: w * h) { out, count in
             let out = out.baseAddress!; count = w * h
             strips(h, 64) { y0, y1 in
                 var rgb = f.rows(y0: y0, y1: y1)
                 // Each 64x64 block reads the crystal patches from its own random place, so nothing repeats.
-                var r = SplittableRandom(seed &* 1_000_003 &+ y0); let at = Plane<Int>((w / 64 + 1) * n * 3); for i in 0..<at.count { at[i] = Int(r.nextInt()) }
+                var r = SplittableRandom(seed &* 1_000_003 &+ y0); let places = Plane<Int>((w / 64 + 1) * n * 3), at = places.p; for i in 0..<places.count { at[i] = Int(r.nextInt()) }
                 let lines = Lines(maps, gw, gh), line = lines.p, stride = gw + 1
-                let x = Plane<Float>(3), noise = Plane<Float>(3), e = Plane<Float>(3)
+                let small = Plane<Float>(9), x = small.p, noise = x + 3, e = x + 6; defer { withExtendedLifetime((small, places, lines)) {} }
                 rgb.withUnsafeMutableBufferPointer { rgb in let rgb = rgb.baseAddress!
                     if let calm { settle(rgb, calm, w, h, y0, y1, across) }
                     for y in y0..<y1 {
@@ -354,25 +360,26 @@ enum Engine {
                         for px in 0..<w {
                             let i = ((y - y0) * w + px) * 3; var k = unclip(raw, rgb[i], rgb[i + 1], rgb[i + 2]) * gain
                             if light != nil { k *= across.mix(line + (3 + n) * stride, px) }
-                            for c in 0..<3 {
-                                e[c] = rgb[i + c] * k * bal[c]
-                                if hal[c] != 0 { e[c] = (e[c] + hal[c] * across.mix(line + c * stride, px)) / (1 + hal[c]) }
-                            }
-                            if let mix { e[0] = mix[0] * e[0] + mix[1] * e[1] + mix[2] * e[2] }
+                            e[0] = rgb[i] * k * b0; e[1] = rgb[i + 1] * k * b1; e[2] = rgb[i + 2] * k * b2
+                            if h0 != 0 { e[0] = (e[0] + h0 * across.mix(line, px)) / (1 + h0) }
+                            if h1 != 0 { e[1] = (e[1] + h1 * across.mix(line + stride, px)) / (1 + h1) }
+                            if h2 != 0 { e[2] = (e[2] + h2 * across.mix(line + 2 * stride, px)) / (1 + h2) }
+                            if mono { e[0] = m0 * e[0] + m1 * e[1] + m2 * e[2] }
                             for c in 0..<n {
-                                let t = stock.table.p + (c * STEPS + slot(e[c])) * 4, l = line + (3 + c) * stride + across.u[px], fx = across.fx[px]
+                                let t = table + (c * STEPS + slot(e[c])) * 4, l = line + (3 + c) * stride + across.u[px], fx = across.fx[px]
                                 // Edge effect: developer worn out by dense areas seeps next door, fresh developer seeps back.
                                 x[c] = t[0] + clamp(edge * (t[0] - l[0] * (1 - fx) - l[1] * fx), -0.25, 0.25)
-                                var z: Float = 0
-                                for j in 0..<3 { let a = at[(px / 64 * n + c) * 3 + j]; z += t[1 + j] * tiles[j][((y + a >> 16) & (N - 1)) * N + (px + a) & (N - 1)] }
-                                noise[c] = z
+                                let a = at + (px / 64 * n + c) * 3
+                                @inline(__always) func bit(_ j: Int, _ tile: UnsafeMutablePointer<Float>) -> Float { t[1 + j] * tile[((y + a[j] >> 16) & (N - 1)) * N + (px + a[j]) & (N - 1)] }
+                                noise[c] = 0 + bit(0, t0) + bit(1, t1) + bit(2, t2)
                             }
-                            out[y * w + px] = mix != nil ? stock.mono(x[0] + noise[0]) : stock.colour(x[0], x[1], x[2], noise[0], noise[1], noise[2])
+                            out[y * w + px] = mono ? stock.mono(x[0] + noise[0]) : stock.colour(x[0], x[1], x[2], noise[0], noise[1], noise[2])
                         }
                     }
                 }
             }
         }
+        withExtendedLifetime(crystals) {}
         if let t = film.digital?.tape { out.withUnsafeMutableBufferPointer { tape($0.baseAddress!, w, h, f.rotation, t, seed) } }
         return out
     }
@@ -396,7 +403,7 @@ enum Engine {
     }
     /// A patch of a film's crystals, or of a tape's noise, for pictures `width` across.
     static func speckles(film: Film, width: Int) -> [[Float]] {
-        guard let t = film.digital?.tape else { return Grain(film, film.frameUm / Float(width)).tiles.map { Array(UnsafeBufferPointer(start: $0.p, count: $0.count)) } }
+        guard let t = film.digital?.tape else { return Grain(film, film.frameUm / Float(width)).tiles.map(\.array) }
         let s = Float(width) / 720, size = Grain.N, lines = nearest(Float(size) / s), rows = (0..<lines).map { streaks(t, s, size, $0 + 1) }
         return (0..<3).map { c in (0..<size * size).map { i in
             let v = Float(i / size) / s, k = Int(v), f = v - Float(k); return rows[k % lines][c][i % size] * (1 - f) + rows[(k + 1) % lines][c][i % size] * f

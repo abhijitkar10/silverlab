@@ -21,6 +21,7 @@ final class Plane<T: ExpressibleByIntegerLiteral> {
     convenience init(_ count: Int, _ value: (Int) -> T) { self.init(count); strips(count, 1 << 14) { a, b in for i in a..<b { p[i] = value(i) } } }
     deinit { p.deallocate() }
     @inline(__always) subscript(i: Int) -> T { get { p[i] } set { p[i] = newValue } }
+    var array: [T] { Array(UnsafeBufferPointer(start: p, count: count)) }
 }
 
 /// Something worked out the first time it's needed, safely from any thread.
@@ -130,7 +131,7 @@ final class PictureFrame: Frame {
 
 /// A RAW photo the phone merged from several shots, with all three colours at every pixel. The numbers mean the same as in `RawFrame`.
 final class FullFrame: Frame {
-    private let data: [UInt16], black: [Float], white: Float, gains: [Float], matrix: [Float]
+    let data: [UInt16], black: [Float], white: Float, gains: [Float], matrix: [Float]
     init(data: [UInt16], width: Int, height: Int, black: [Float], white: Float, gains: [Float], matrix: [Float], ev: Float, rotation: Int) {
         precondition(data.count == width * height * 3, "A merged RAW frame needs exactly width x height x 3 numbers")
         self.data = data; self.black = black; self.white = white; self.gains = gains; self.matrix = matrix
