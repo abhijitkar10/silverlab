@@ -141,6 +141,8 @@ val TAPE = camcorder("Tape 2001", "a MiniDV camcorder", "Skating, street life, t
 val FILMS = listOf(PORTRAIT, GOLDEN, VIVID, NIGHT, CHROME, STREET)
 val DIGICAMS = listOf(CRISP, PUNCHY, SUNNY, MELLOW)
 val CAMCORDERS = listOf(REEL, FUZZY, FAMILY, TAPE)
+/** No film at all, for finished pictures that already have their look. */
+val ORIGINAL = Film("Original", "", "", "", "", emptyArray(), f(), 0f, 0f, f(), 0f, f(), f())
 /** Everything the app can develop a photo or record a video as. */
 val LOOKS = FILMS + DIGICAMS + CAMCORDERS
 

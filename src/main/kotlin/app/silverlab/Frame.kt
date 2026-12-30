@@ -63,7 +63,9 @@ class SoftFrame(f: Frame, film: Film, scale: Float = min(1f, film.width.toFloat(
 }
 
 /** An ordinary finished picture. The phone already added contrast, so some is taken back out first. */
-class PictureFrame(private val pixels: IntArray, width: Int, height: Int) : Frame(width, height, 9f, 0) {
+class PictureFrame(internal val pixels: IntArray, width: Int, height: Int) : Frame(width, height, 9f, 0) {
+    /** The film and exposure Silverlab already gave it, or null if another camera made it. */
+    var about: String? = null
     override val gain = .75f      // already exposed: leaves middle grey where it was
     override fun rows(y0: Int, y1: Int): FloatArray {
         val out = FloatArray((y1 - y0) * width * 3); var o = 0
