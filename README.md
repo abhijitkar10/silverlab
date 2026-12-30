@@ -8,8 +8,18 @@ camcorder. There's an early [iPhone version](#iphone) too, for photos only. Ever
 
 ![One photo developed on the six films](docs/films.jpg)
 
-**[Download 0.7 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.7)** (Android 11 or newer). It has everything on this page. It was tested on a Galaxy S26
-and on Android emulators, not yet on other real phones.
+## Download
+
+**Android 11 or newer: [Download Silverlab for Android](https://github.com/abhijitkar10/silverlab/releases/latest/download/Silverlab.apk)** (6 MB)
+
+1. Tap the link on your phone, then open the downloaded file.
+2. If Android asks, allow your browser to install apps.
+3. Tap **Install**, open Silverlab and allow the camera.
+
+**iPhone, early test version: [Download Silverlab for iPhone](https://github.com/abhijitkar10/silverlab/releases/latest/download/Silverlab-iPhone.ipa)** (2 MB).
+You need a computer to put it on the iPhone, and nobody has tried it on a real one yet. [Follow these steps](INSTALL.md#iphone).
+
+**Stuck?** The [install guide](INSTALL.md) has every step, and what to do if your phone blocks it.
 
 ## What it does
 
@@ -27,16 +37,14 @@ and on Android emulators, not yet on other real phones.
 
 ![The app: an edited photo, the edit styles side by side, and the guide](docs/app.jpg)
 
-## Install
-
-1. On your phone, download the `.apk` file from the [releases page](https://github.com/abhijitkar10/silverlab/releases).
-2. Open it. Android will ask you to allow installs from your browser or file manager.
-3. Open Silverlab and allow the camera. It asks for the microphone, and to show developing progress as a notification, when
-   you record. If you say no to the microphone, clips are silent.
+## Which phones work
 
 Silverlab needs Android 11 or newer. It takes RAW photos where the phone's camera shares them with apps, lens by lens. Where it
 doesn't, Silverlab says so and starts from the phone's own picture instead. Films still work, but very bright and very dark places
 keep less detail.
+
+The app asks for the microphone, and to show developing progress as a notification, when you record. If you say no to the microphone,
+clips are silent.
 
 The camera has only been tested on one real phone, a Galaxy S26 (Exynos) with Android 17, and on Android emulators. Reports from
 any other phone are welcome in [Issues](https://github.com/abhijitkar10/silverlab/issues).
@@ -46,8 +54,8 @@ any other phone are welcome in [Issues](https://github.com/abhijitkar10/silverla
 The iPhone version has the same looks, poses and Auto edit, and starts from RAW photos too. It needs iOS 17, and has no video or
 photo browser yet. **It has never run on a real iPhone**, only in Apple's simulator, so expect problems.
 
-It isn't in the App Store. To try it you need a Mac with Xcode, and [ios/README.md](ios/README.md) has the steps. If you get it
-running, please say how it went in [Issues](https://github.com/abhijitkar10/silverlab/issues).
+The [install guide](INSTALL.md#iphone) shows how to put it on an iPhone. If you try it, please say how it went in
+[Issues](https://github.com/abhijitkar10/silverlab/issues).
 
 ## Using it
 

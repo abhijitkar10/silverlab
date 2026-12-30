@@ -23,7 +23,7 @@ It collects nothing and never uses the internet.
 
 ## Getting it on an iPhone
 
-There's no App Store or TestFlight version, as that needs a paid Apple Developer account. Until then you need a Mac with Xcode:
+There's no App Store or TestFlight version, as that needs a paid Apple Developer account. The [install guide](../INSTALL.md#iphone) shows the easiest way, from a Windows PC or a Mac. To build it yourself you need a Mac with Xcode:
 
 ```sh
 brew install xcodegen
