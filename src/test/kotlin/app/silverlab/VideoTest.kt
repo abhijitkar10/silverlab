@@ -2,12 +2,28 @@ package app.silverlab
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.tan
 
 class VideoTest {
     @Test fun picturesComeFromTheRightCornerOfTheSensor() {
         fun corner(turn: Int, mirror: Boolean = false) = Look.move(Look.place(turn, mirror), 0f, 0f)       // of the upright picture: its top left
         assertEquals(0f to 0f, corner(0)); assertEquals(0f to 1f, corner(90)); assertEquals(1f to 1f, corner(180)); assertEquals(1f to 0f, corner(270)); assertEquals(1f to 1f, corner(270, mirror = true))
         for (turn in listOf(0, 90, 180, 270)) { val (x, y) = Look.move(Look.place(turn), .2f, .7f); val back = Look.move(Look.place((360 - turn) % 360), x, y); assertEquals(.2f, back.first, 1e-6f); assertEquals(.7f, back.second, 1e-6f) }
+    }
+
+    /** Things near the edges of a very wide picture keep nearly their own shape, nothing is lost past its corners, and taps land where they should. */
+    @Test fun wideLensDoesNotStretchPeople() {
+        val to = Look.ease(14, back = false)!!; val back = Look.ease(14)!!; val w = 4000f; val h = 3000f
+        // How much wider than tall a ball looks at (x, 0) of a picture, before and after: a lens draws it 1 / cos wide.
+        fun shape(x: Float, e: FloatArray?): Float { val f = hypot(w, h) / 2 / (21.63f / 14); val a = atan((x - .5f) * w / f); fun at(b: Float, up: Float): Pair<Float, Float> { val px = .5f + tan(b) * f / w; val py = .5f + up / cos(b) * f / h; return e?.let { Look.bend(it, px, py, w, h) } ?: (px to py) }
+            val d = .01f; return (at(a + d, 0f).first - at(a - d, 0f).first) * w / ((at(a, d).second - at(a, -d).second) * h) }
+        assertEquals(1.6f, shape(1f, null), .05f); assertTrue("${shape(1f, to)}", shape(1f, to) < 1.22f); assertEquals(1f, shape(.51f, to), .01f)
+        for ((x, y) in listOf(0f to 0f, 1f to 1f, .5f to .5f, .3f to .9f)) { val (a, b) = Look.bend(to, x, y, w, h); val (c, d) = Look.bend(back, a, b, w, h); assertEquals(x, c, 1e-4f); assertEquals(y, d, 1e-4f) }
+        for (i in 0..10) { val (x, y) = Look.bend(back, i / 10f, 0f, w, h); assertTrue(x in -1e-5f..1.00001f && y in -1e-5f..1.00001f) }
+        assertNull(Look.ease(23)); assertNull(Look.ease(0))
     }
 
     @Test fun logCurveKeepsLightAndNoise() {

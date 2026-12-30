@@ -1,6 +1,9 @@
 package app.silverlab
 
 import android.graphics.Bitmap
+import kotlin.math.atan
+import kotlin.math.hypot
+import kotlin.math.tan
 
 /**
  * [Engine] for moving pictures, worked out on the graphics chip. [Chip] runs [MATHS] for the viewfinder and finished clips alike, and
@@ -138,6 +141,21 @@ object Look {
         return floatArrayOf(m[0], m[1], 0f, 0f, m[2], m[3], 0f, 0f, 0f, 0f, 1f, 0f, m[4], m[5], 0f, 1f)
     }
     fun move(m: FloatArray, x: Float, y: Float) = m[0] * x + m[4] * y + m[12] to m[1] * x + m[5] * y + m[13]
+
+    /**
+     * A very wide lens draws things near the edges wider than they are: 1.4 times at the sides of a 14 mm picture and 1.8 in its corners. This is
+     * how to ease that to about what a 23 mm lens does (1.1 and 1.3), for [bend], or null for a lens that doesn't need it. Straight lines near
+     * the edges curve a little in return. [mm] is the lens in 35 mm terms. [back] finds where a point of the eased picture came from.
+     */
+    fun ease(mm: Int, back: Boolean = true): FloatArray? {
+        if (mm !in 1..19) return null
+        val t = 21.63f / mm; val k = .75f; val eased = tan(k * atan(t)); return if (back) floatArrayOf(eased, 1 / k, t) else floatArrayOf(t, k, eased)
+    }
+    /** Moves a point, 0 to 1 from the top left of a picture [w] x [h], towards or away from the middle. The corners stay put. [Chip] does the same sum. */
+    fun bend(e: FloatArray, x: Float, y: Float, w: Float, h: Float): Pair<Float, Float> {
+        val r = hypot((x - .5f) * w, (y - .5f) * h) / (hypot(w, h) / 2); if (r < 1e-4f) return x to y
+        val k = tan(e[1] * atan(r * e[0])) / e[2] / r; return .5f + (x - .5f) * k to .5f + (y - .5f) * k
+    }
 
     /** Which way is right in a [WIDTH]-tall viewfinder when the phone is turned clockwise by [turn] degrees. */
     fun along(turn: Int) = when (turn) { 90 -> floatArrayOf(0f, -1f); 180 -> floatArrayOf(-1f, 0f); 270 -> floatArrayOf(0f, 1f); else -> floatArrayOf(1f, 0f) }

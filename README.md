@@ -21,6 +21,7 @@ Galaxy S26. The screens for browsing photos have only run on an Android emulator
 - Develops a 12-megapixel photo in under a second on a Galaxy S26.
 - **Auto edit** evens out the light, then picks a colour style that suits the photo. You can add your own LUTs too.
 - Merges 4 to 8 frames in dim light, leaving out anything that moved.
+- Suggests 87 poses for 14 kinds of scene, drawn as an outline over the viewfinder.
 - Has a flash for photos, a light for video, a timer and grid lines.
 - Shows everything you've shot in one place, to swipe through, edit, share or delete.
 - Develops photos you already have, including uncompressed RAW (DNG) files.
@@ -45,9 +46,14 @@ welcome in [Issues](https://github.com/abhijitkar10/silverlab/issues).
 - Tap the small picture to see your last shot, or **Photos** to see them all. Swipe to move between them.
 - **Edit** changes the film or exposure of a photo, and **Compare** shows it in every look. Your changes are saved as a new
   photo. **Delete** moves a photo or clip to the phone's bin.
+- **Poses**, in the corner of the viewfinder, shows outlines to copy: Instagram poses for men and for women, couples, friends, families,
+  cafés, beaches and more. Pick one, line the person up with it, and swipe across the viewfinder for the next. **Flip** mirrors it. The
+  outline isn't in your photo.
 - **Flash** can be off, automatic or on. The phone tries the flash first to set the exposure, so a flash photo takes two or
   three seconds. It lights things close to you, and does little in sunshine.
 - **Settings** has grid lines, and saves a RAW file with each photo if you want one.
+- **Very wide lens**, in Settings, keeps people near the edges of a 0.6x picture from looking stretched. It curves straight lines
+  there a little, so switch it to **Straight lines** for buildings. RAW files aren't changed.
 - **Open other**, under Photos, or Share from another app, develops a photo that Silverlab didn't take. RAW files from this
   app work best. Compressed RAW files, such as Expert RAW's, open as their preview picture.
 

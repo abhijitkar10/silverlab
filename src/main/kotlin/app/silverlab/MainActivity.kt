@@ -55,6 +55,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var lensButton: TextView
     private lateinit var flashButton: TextView
     private lateinit var grid: View
+    private lateinit var outline: ImageView
+    private lateinit var poseBar: LinearLayout
     private lateinit var modeButton: TextView
     private lateinit var topBar: View
     private lateinit var thumbBox: View
@@ -139,7 +141,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         darkroom.execute { lutFiles().forEach { file -> runCatching { luts += lut(file.nameWithoutExtension, file.inputStream()) }.onFailure { Log.w("Silverlab", "Can't read ${file.name}", it) } } }
         camera = Camera(this,
             onLight = { v, faces -> ui.post {
-                light = v; live.light = v; val s = suggest(v, faces, natural)
+                light = v; live.light = v; people = faces; val s = suggest(v, faces, natural)
                 if (s == lately) shootStrip.hint(s, "Suits this light") else lately = s         // wait for two in a row, so it doesn't flicker
             } },
             onShot = { first, rest -> ui.post { ready(); received(first, rest) } },
@@ -150,7 +152,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         build()
         if (state == null) shared(intent)
         object : OrientationEventListener(this) {
-            override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) { turn = (o + 45) / 90 % 4 * 90; live.turn = turn } }
+            override fun onOrientationChanged(o: Int) { if (o != ORIENTATION_UNKNOWN) { turn = (o + 45) / 90 % 4 * 90; live.turn = turn; stand() } }
         }.enable()
         if (!allowed()) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         // Clips that were cut short, by a crash or an empty battery, never got marked for developing.
@@ -181,8 +183,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         longEdge = all[lens].longEdge; val l = all[lens]; val video = video; val rate = if (video) fps() else 30; val h = if (video) quality.height else 720; live.turn = turn
         val unable = !l.keeps(if (video) rate else 15); val phone = video && prefs.getBoolean("lighter", false) || l.label in slow || unable; late = false
         if (unable && slow.add("${l.label} $rate")) lighter(l)
-        live.open(l.turn, l.front, h * 4 / 3, h, if (phone) l.processed(h) else null) { s -> camera.open(l, rate, video, s) }
+        live.open(l.turn, l.front, Look.ease(easy(l)), h * 4 / 3, h, if (phone) l.processed(h) else null) { s -> camera.open(l, rate, video, s) }
     }
+    /** How wide [l] is if the settings say to ease its edges, or 0. */
+    private fun easy(l: Lens) = if (prefs.getBoolean("ease", true)) l.mm else 0
     private fun lighter(l: Lens) = say("The ${l.label} lens can't keep up in RAW, so it uses the phone's own processing")
     private val quality get() = (Quality.entries.find { it.name == prefs.getString("quality", null) } ?: Quality.STANDARD).let { q -> Quality.entries.lastOrNull { it <= q && Live.fits(it) } ?: q }
     /** Film runs at 24 frames a second, and electronic cameras at 30, unless the settings say otherwise. */
@@ -231,7 +235,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         strain().stop()?.let { return say("Can't record: $it") }
         if (sound && !mic) say("No sound: the microphone isn't allowed. Change it in Settings, Apps, Silverlab.")
         val l = camera.lenses[lens]; val q = quality; val n = Negative.at(Darkroom.folder(this), "SL_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()))
-        n.set("film" to film.name, "ev" to ev, "rotation" to Camera.upright(l, turn), "quality" to q.name, "taken" to System.currentTimeMillis())
+        n.set("film" to film.name, "ev" to ev, "rotation" to Camera.upright(l, turn), "quality" to q.name, "ease" to easy(l), "taken" to System.currentTimeMillis())
         rolling = SystemClock.elapsedRealtime(); Darkroom.rolling = true; notice = null; camera.roll(true, white = film.digital == null)
         live.start(n, fps(), q.bits, sound && mic, l.realtime) { good ->
             if (good) { n.set("todo" to "1", "order" to n.name); val s = n["seconds"]!!.toFloat(); if (s > 5) prefs.edit().putLong("bytes_${q.name}_${prefs.getBoolean("lighter", false)}", (n["bytes"]!!.toLong() / s).toLong()).apply() }
@@ -273,7 +277,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     /** Matches the controls to photo mode, video mode or recording, when only stop, zoom and exposure stay. */
     private fun dress() {
         val on = rolling != 0L; finder.keepScreenOn = on
-        listOf(topBar, shootStrip, thumbBox, modeButton).forEach { it.visibility = if (on) View.INVISIBLE else View.VISIBLE }
+        listOf(topBar, shootStrip, thumbBox, modeButton, poseBar).forEach { it.visibility = if (on) View.INVISIBLE else View.VISIBLE }
         shutter.background = GradientDrawable().apply { if (on) cornerRadius = dp(12).toFloat() else shape = GradientDrawable.OVAL; setColor(if (video) RED else TEXT); setStroke(dp(5), LINE) }
         shutter.contentDescription = if (on) "Stop recording" else if (video) "Start recording" else "Take photo"
         modeButton.text = if (video) "Photo" else "Video"; modeButton.contentDescription = "Switch to ${modeButton.text}"; showFlash()
@@ -312,6 +316,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 wait(false)
                 if (f == null) return@post say("Silverlab can't read that file")
                 if (!raw) say("This kind of RAW can't be read, so its preview picture is used")
+                // RAW files don't say how wide the lens was, but this phone's own can be matched to theirs.
+                if (f is RawFrame && f.exif["Model"] == Build.MODEL) camera.lenses.find { it.longEdge == max(f.width, f.height) && abs(it.focal * 1000 - (f.exif["FocalLength"]?.substringBefore('/')?.toFloat() ?: 0f)) < 5 }?.let { f.exif += "FocalLengthIn35mmFilm" to "${it.mm}" }
                 // A photo from this app already has its film, and perhaps its edit.
                 val about = (f as? PictureFrame)?.about
                 shotUri = uri; shotGrade = if (autoEdit && about?.endsWith("%") != true) BEST else PLAIN; develop(f, if (about != null) ORIGINAL else film, 0f, save = false); openReview()
@@ -356,10 +362,18 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     /** Turns a developed photo the right way up, shrinking it if its long edge is over [size]. */
-    private fun upright(px: IntArray, w: Int, h: Int, turn: Int, size: Int = max(w, h)): Bitmap {
-        val flat = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888); val k = min(1f, size.toFloat() / max(w, h))
+    private fun upright(px: IntArray, w: Int, h: Int, turn: Int, size: Int = max(w, h), ease: FloatArray? = null): Bitmap {
+        var flat = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888); val k = min(1f, size.toFloat() / max(w, h))
+        // ponytail: this bends the finished photo, so a camcorder's scan lines curve with it. Bend the scene before the look if that shows.
+        if (ease != null) flat = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { to ->
+            val spots = FloatArray(65 * 49 * 2); for (j in 0..48) for (i in 0..64) { val (x, y) = Look.bend(ease, i / 64f, j / 48f, w.toFloat(), h.toFloat()); spots[(j * 65 + i) * 2] = x * w; spots[(j * 65 + i) * 2 + 1] = y * h }
+            Canvas(to).drawBitmapMesh(flat, 64, 48, spots, 0, null, 0, Paint(Paint.FILTER_BITMAP_FLAG)); flat.recycle()
+        }
         return if (turn == 0 && k == 1f) flat else Bitmap.createBitmap(flat, 0, 0, w, h, Matrix().apply { setScale(k, k); postRotate(turn.toFloat()) }, k < 1f)
     }
+
+    /** How to ease the edges of [f], if a very wide lens took it and it hasn't been done. */
+    private fun easing(f: Frame) = if (f is RawFrame && prefs.getBoolean("ease", true)) Look.ease(f.exif[ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM]?.toInt() ?: 0, back = false) else null
 
     /** Gets a photo ready to edit, unless the last one still fits. Runs in the darkroom. */
     private fun desk(f: Frame, film: Film, ev: Float): Desk {
@@ -384,7 +398,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 val (px, s) = timed("Developed ${f.width}x${f.height} EV ${f.ev} on ${film.name}") { val s = Engine.fit(f, film); Engine.develop(s, film, gain, light = d?.let { if (s === f) it.light else dodge(s) }) to s }
                 if (pick != null) timed("Edited as ${pick.grade.name} ${pick.strength}") { edit(d.scene, pick.grade, pick.strength).apply(px) }
                 val about = ((f as? PictureFrame)?.about?.takeIf { film === ORIGINAL } ?: film.name) + (if (ev == 0f) "" else String.format(Locale.US, ", %+.1f EV", ev)) + (pick?.let { ", ${it.grade.name} ${Math.round(it.strength * 100)}%" } ?: "")
-                pick to Print(upright(px, s.width, s.height, s.rotation, film.width), f, about, null).also { if (save) it.uri = timed("Saved") { write(it) } }
+                pick to Print(upright(px, s.width, s.height, s.rotation, film.width, easing(f)), f, about, null).also { if (save) it.uri = timed("Saved") { write(it) } }
             }
             ui.post {
                 wait(false)
@@ -482,9 +496,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun build() {
         finder = TextureView(this).apply {
-            surfaceTextureListener = this@MainActivity; contentDescription = "Viewfinder. Tap to focus."
-            setOnTouchListener { v, e -> if (e.action == MotionEvent.ACTION_UP) {
-                camera.lenses.getOrNull(lens)?.let { l -> val at = Look.move(Look.place(l.turn, l.front), e.x / v.width, e.y / v.height); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }; v.performClick()
+            surfaceTextureListener = this@MainActivity; contentDescription = "Viewfinder. Tap to focus."; var from = 0f
+            setOnTouchListener { v, e -> if (e.action == MotionEvent.ACTION_DOWN) from = e.x else if (e.action == MotionEvent.ACTION_UP && pose != null && abs(e.x - from) > dp(56)) nextPose(if (e.x < from) 1 else -1) else if (e.action == MotionEvent.ACTION_UP) {
+                camera.lenses.getOrNull(lens)?.let { l -> val (x, y) = (e.x / v.width to e.y / v.height).let { (x, y) -> Look.ease(easy(l))?.let { Look.bend(it, x, y, 3f, 4f) } ?: (x to y) }; val at = Look.move(Look.place(l.turn, l.front), x, y); live.spot = at; camera.focusAt(at.first, at.second) { live.spot = null } }; v.performClick()
                 marker.x = e.x - marker.width / 2; marker.y = e.y - marker.height / 2
                 marker.animate().cancel(); marker.alpha = 1f; marker.animate().alpha(0f).setStartDelay(900).duration = 200
             }; true }
@@ -496,7 +510,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             val ink = android.graphics.Paint().apply { color = 0x73FFFFFF; strokeWidth = dp(1).toFloat() }
             override fun onDraw(c: android.graphics.Canvas) { for (i in 1..2) { val x = width * i / 3f; val y = height * i / 3f; c.drawLine(x, 0f, x, height.toFloat(), ink); c.drawLine(0f, y, width.toFloat(), y, ink) } }
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO; visibility = if (prefs.getBoolean("grid", false)) View.VISIBLE else View.GONE }
-        shootStrip = films(::choose)
+        shootStrip = films(::choose); buildPoses()
         thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo or video"; clickable { items.firstOrNull()?.let(::view) ?: openGallery() } }
         room = label("", 12f, MUTED).apply { setPadding(dp(8), 0, dp(4), 0) }
         busy = ProgressBar(this).apply { visibility = View.GONE }
@@ -507,7 +521,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         thumbBox = FrameLayout(this).apply { addView(thumb, dp(56), dp(56)); addView(busy, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)) }
         val finderBox = object : FrameLayout(this) {
             override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w) * 4 / 3, MeasureSpec.EXACTLY))
-        }.apply { addView(finder); addView(grid, -1, -1); addView(marker, dp(64), dp(64)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(16) }) }
+        }.apply { addView(finder); addView(grid, -1, -1); addView(outline, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(56) }); addView(marker, dp(64), dp(64))
+            addView(poseBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM)); addView(hold, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(72) }) }
         topBar = HorizontalScrollView(this).apply { isFillViewport = true; isHorizontalScrollBarEnabled = false; addView(bar(flashButton, button("Timer off") {}.apply { setOnClickListener { cancelTimer(); timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 }; text = if (timer == 0) "Timer off" else "Timer $timer s" } }, gap(), button("Photos") { openGallery() }, button("Settings") { openSettings() }, button("Guide") { guide.visibility = View.VISIBLE }.apply { contentDescription = "Film guide" })) }
         val main = column(
             topBar.sized(-1, dp(48)),
@@ -517,20 +532,20 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             bar(bar(thumbBox.sized(dp(56), dp(56)), room.sized(0, -2, 1f)).sized(0, -2, 1f), shutter.sized(dp(72), dp(72)),
                 bar(gap(), modeButton.sized(-2, dp(48)), gap(), lensButton.sized(dp(56), dp(48))).sized(0, -2, 1f)).apply { setPadding(dp(24), 0, dp(24), 0) }.sized(-1, 0, 1f),
         )
-        guide = buildGuide(); review = buildReview(); compare = buildCompare(); player = buildPlayer(); settings = page(); costs = page(); gallery = buildGallery(); viewer = buildViewer(); dress()
+        guide = buildGuide(); review = buildReview(); compare = buildCompare(); player = buildPlayer(); settings = page(); costs = page(); gallery = buildGallery(); poser = buildPoser(); viewer = buildViewer(); dress()
         val root = FrameLayout(this).apply {
-            setBackgroundColor(BG); addView(main); addView(settings); addView(gallery); addView(viewer); addView(player); addView(costs); addView(review); addView(compare); addView(guide)
+            setBackgroundColor(BG); addView(main); addView(settings); addView(poser); addView(gallery); addView(viewer); addView(player); addView(costs); addView(review); addView(compare); addView(guide)
             setOnApplyWindowInsetsListener { v, i -> val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()); v.setPadding(b.left, b.top, b.right, b.bottom); WindowInsets.CONSUMED }
         }
         // Screen readers should only find the top screen, not the ones behind it.
-        val screens = listOf(main, settings, gallery, viewer, player, costs, review, compare, guide)
+        val screens = listOf(main, settings, poser, gallery, viewer, player, costs, review, compare, guide)
         root.viewTreeObserver.addOnGlobalLayoutListener {
             val top = screens.last { it.visibility == View.VISIBLE }
             covered = top !== main; rest()
             screens.forEach { it.importantForAccessibility = if (it === top) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         }
         setContentView(root); choose(film)
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); viewer.isShown -> viewer.visibility = View.GONE; gallery.isShown -> gallery.visibility = View.GONE; settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { when { guide.isShown -> guide.visibility = View.GONE; compare.isShown -> compare.visibility = View.GONE; review.isShown -> review.visibility = View.GONE; costs.isShown -> costs.visibility = View.GONE; player.isShown -> unwatch(); viewer.isShown -> viewer.visibility = View.GONE; gallery.isShown -> gallery.visibility = View.GONE; poser.isShown -> poser.visibility = View.GONE; settings.isShown -> closeSettings(); else -> moveTaskToBack(true) } }
     }
 
     private fun lensFlash() = camera.lenses.getOrNull(lens)?.flash == true
@@ -586,6 +601,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         val lighter = prefs.getBoolean("lighter", false)
 
         title("Photos"); choice(listOf(Triple(false, "JPEG only", ""), Triple(true, "JPEG and RAW", "Also keeps what the sensor saw, as a DNG file you can edit elsewhere. About 25 MB each")), saveRaw) { saveRaw = it; put { putBoolean("raw", it) } }
+        if (camera.lenses.any { Look.ease(it.mm) != null }) { title("Very wide lens"); choice(listOf(Triple(true, "Natural shapes", "People and faces near the edges aren't stretched. Straight lines there curve a little, and you see slightly less"), Triple(false, "Straight lines", "Better for buildings and rooms, but people near the edges look stretched")), prefs.getBoolean("ease", true)) { put { putBoolean("ease", it) } } }
         title("Grid lines"); choice(listOf(Triple(false, "Off", ""), Triple(true, "On", "")), grid.visibility == View.VISIBLE) { grid.visibility = if (it) View.VISIBLE else View.GONE; put { putBoolean("grid", it) } }
         title("Video size"); note("Storage counts the negative and the finished clip together.")
         choice(Quality.entries.map { q -> val known = prefs.getLong("bytes_${q.name}_$lighter", 0) > 0; Triple(q, "${q.label}, ${q.height * 4 / 3} x ${q.height}", if (!Live.fits(q)) "This phone can't record video this big, so a smaller size is used" else if (known) "${size(rate(q) * 60)} a minute, going by your last clip" else "Aims for about ${size(rate(q) * 60)} a minute") }, quality) { put { putString("quality", it.name) } }
@@ -722,6 +738,61 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun binned(done: Boolean) { if (!done) return; at?.reel?.let { n -> warn("Delete its negative too?", "That frees ${size(n.file.length())}. If you keep it, you can still make this clip again under Stored negatives in Settings.") { remove(n) } }; refresh() }
 
     /** Shown once, before the first video. */
+    // ---- Poses ----
+
+    private val poses by lazy { poses(assets.open("poses/list.tsv").bufferedReader().use { it.readText() }) }
+    private var pose: Pose? = null
+    private var scene = SCENES[0]
+    private var people = 0                          // faces in view
+    private var flipped = false
+    private lateinit var poser: View
+    private lateinit var poseCells: GridView
+    private lateinit var sceneStrip: Strip<Pair<String, String>>
+    private fun drawn(p: Pose, shrink: Int = 1) = assets.open("poses/${p.file}.webp").use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = shrink }) }
+
+    private fun buildPoses() {
+        outline = ImageView(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        poseBar = bar(column(label("", 14f, bold = true), label("", 13f)).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(48); minimumWidth = dp(48); setPadding(dp(12), dp(4), dp(12), dp(4)); clickable { openPoses() } }.sized(0, -2, 1f),
+            button("Flip") { flipped = !flipped; stand() }, button("Hide") { strike(null) }).apply { setBackgroundColor(0x99000000.toInt()) }
+        strike(null)
+    }
+    /** Shows the outline of [p] over the viewfinder, or nothing. */
+    private fun strike(p: Pose?) {
+        pose = p; flipped = false; outline.setImageBitmap(p?.let { drawn(it) }); stand()
+        val words = poseBar.getChildAt(0) as ViewGroup; (words.getChildAt(0) as TextView).text = p?.name ?: "Poses"; (words.getChildAt(1) as TextView).text = p?.tip
+        listOf(words.getChildAt(1), poseBar.getChildAt(1), poseBar.getChildAt(2)).forEach { it.visibility = if (p == null) View.GONE else View.VISIBLE }
+        poseBar.layoutParams?.let { it.width = if (p == null) -2 else -1; poseBar.layoutParams = it }
+    }
+    /** Keeps the outline upright however the phone is held. */
+    private fun stand() { val s = if (turn % 180 == 0) 1f else .85f; outline.rotation = -turn.toFloat(); outline.scaleY = s; outline.scaleX = if (flipped) -s else s }
+    private fun nextPose(by: Int) { val now = pose ?: return; val set = poses.filter { it.scene == now.scene }; strike(set[(set.indexOf(now) + by).mod(set.size)]) }
+
+    private fun buildPoser(): View {
+        fun shown() = poses.filter { it.scene == scene.first }
+        poseCells = GridView(this).apply {
+            numColumns = 3; horizontalSpacing = dp(8); verticalSpacing = dp(8); isDrawSelectorOnTop = true; clipToPadding = false; setPadding(dp(16), dp(8), dp(16), dp(16))
+            adapter = object : BaseAdapter() {
+                override fun getCount() = shown().size
+                override fun getItem(i: Int) = shown()[i]
+                override fun getItemId(i: Int) = i.toLong()
+                override fun getView(i: Int, old: View?, parent: ViewGroup) = (old as? LinearLayout ?: column(ImageView(context).apply { adjustViewBounds = true }, label("", 13f).apply { gravity = Gravity.CENTER; setLines(2) }).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) }).apply {
+                    val p = shown()[i]; (getChildAt(0) as ImageView).setImageBitmap(small[p.file] ?: drawn(p, 2)?.also { small.put(p.file, it) }); (getChildAt(1) as TextView).text = p.name; contentDescription = "${p.name}. ${p.tip}"
+                    background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(SURFACE); if (p === pose) setStroke(dp(2), TEXT) }
+                }
+            }
+            setOnItemClickListener { _, _, i, _ -> strike(shown()[i]); poser.visibility = View.GONE }
+        }
+        sceneStrip = Strip({ it.first }, { it.second }) { scene = it; sceneStrip.select(it); (poseCells.adapter as BaseAdapter).notifyDataSetChanged(); poseCells.setSelection(0) }; sceneStrip.fill(SCENES)
+        return column(bar(button("Camera") { poser.visibility = View.GONE }).sized(-1, dp(48)), sceneStrip.sized(-1, -2),
+            label("Pick one to see its outline in the viewfinder, then swipe there for the next. The outline isn't in your photo.", 13f, MUTED).apply { setPadding(dp(16), dp(12), dp(16), dp(4)) }, poseCells.sized(-1, 0, 1f))
+            .apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
+    }
+    /** Opens on the pose in use, or else on poses for who is in view. */
+    private fun openPoses() {
+        val fit = scenes(people, camera.lenses.getOrNull(lens)?.front == true); sceneStrip.hint(fit, "Suits who's in view")
+        sceneStrip.pick(SCENES.find { it.first == pose?.scene } ?: fit.find { it == scene } ?: fit.firstOrNull() ?: scene); poser.visibility = View.VISIBLE
+    }
+
     private fun openCosts() {
         val list = column().apply { setPadding(dp(16), dp(24), dp(16), dp(24)) }; list.addView(label("Before you film", 20f, bold = true).apply { setPadding(0, 0, 0, dp(8)) })
         listOf("Silverlab records the light the sensor saw, as a negative, and develops it when you stop filming. That lets you change the look later, but it costs more than normal video.",
@@ -802,7 +873,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 column(views[i].sized(-1, -2), label(name(all[i]), 14f, bold = true).apply { setPadding(0, dp(6), 0, dp(12)) }).apply {
                     setPadding(dp(4), 0, dp(4), 0); clickable { compare.visibility = View.GONE; pick(all[i]) } }.sized(0, -2, 1f)) } }) }
             darkroom.execute {
-                all.forEachIndexed { i, x -> runCatching { upright(proof(x), f.width / Q, f.height / Q, f.rotation, 720) }.onSuccess { ui.post { if (proofs.tag === views) views[i].setImageBitmap(it) } } }
+                all.forEachIndexed { i, x -> runCatching { upright(proof(x), f.width / Q, f.height / Q, f.rotation, 720, easing(f)) }.onSuccess { ui.post { if (proofs.tag === views) views[i].setImageBitmap(it) } } }
                 ui.post { wait(false) }
             }
         }

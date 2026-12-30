@@ -26,6 +26,9 @@ class Lens(val id: String, val physical: String?, val label: String, val info: C
     val size get() = info[CC.SCALER_STREAM_CONFIGURATION_MAP]!!.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width * it.height }
     val longEdge get() = max(size.width, size.height)
     val turn get() = info[CC.SENSOR_ORIENTATION] ?: 90
+    val focal get() = info[CC.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]!![0]
+    /** Its focal length in 35 mm terms: under 20 is very wide. */
+    val mm get() = info[CC.SENSOR_INFO_PHYSICAL_SIZE]!!.let { (focal * 43.27f / hypot(it.width, it.height)).roundToInt() }
     /** Whether it can send RAW frames at [rate] a second, by its maker's word. */
     fun keeps(rate: Int) = info[CC.SCALER_STREAM_CONFIGURATION_MAP]!!.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, size) in 1..(1.01e9 / rate).toLong()
     /** The 4:3 size nearest [high] that the phone will process itself. Asking for one it doesn't list gets another shape without a word. */
@@ -295,6 +298,7 @@ class Camera(
             put("Make", android.os.Build.MANUFACTURER); put("Model", android.os.Build.MODEL)
             r[Res.SENSOR_EXPOSURE_TIME]?.let { put("ExposureTime", "${it / 1e9}") }; r[Res.LENS_APERTURE]?.let { put("FNumber", "$it") }
             r[Res.SENSOR_SENSITIVITY]?.let { put("ISOSpeedRatings", "$it") }; r[Res.LENS_FOCAL_LENGTH]?.let { put("FocalLength", "${(it * 1000).roundToInt()}/1000") }
+            put("FocalLengthIn35mmFilm", "${l.mm}")
             put("DateTimeOriginal", java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()))
         } }
     }

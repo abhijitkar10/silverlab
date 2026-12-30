@@ -54,7 +54,7 @@ class Print(moments: List<Moment>, eyes: List<Eye?>, film: Film) {
 
 /** Turns a negative into a finished clip, or one frame of it into a picture. */
 class Developer(private val n: Negative) {
-    private val w = n["width"]!!.toInt(); private val h = n["height"]!!.toInt(); private val rotation = n["rotation"]!!.toInt()
+    private val w = n["width"]!!.toInt(); private val h = n["height"]!!.toInt(); private val rotation = n["rotation"]!!.toInt(); private val ease = Look.ease(n["ease"]?.toInt() ?: 0)
     private val eyes = generateSequence(0) { it + 1 }.map { n["eye$it"] }.takeWhile { it != null }.map { if (it!!.isEmpty()) null else Eye.of(it) }.toList()
     private class Lit(val light: Float, val ev: Float, val shot: Float, val read: Float, val eye: Int)
     private val lights = TreeMapOf(n.all(Negative.LIGHT).map { p -> val b = ByteBuffer.wrap(p.data); p.time / 1000 to Lit(b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat().toInt()) })
@@ -91,7 +91,7 @@ class Developer(private val n: Negative) {
         n.Reader(Negative.KEY, Negative.FRAME).use { r -> while (true) { val p = r.next() ?: break; if (need.size < 2) need += p else if (p.time > aim) break else if (p.kind == Negative.KEY) need[1] = p } }
         val neg = c.sheet(w, h); val view = c.sheet(outW, outH); val done = c.sheet(outW, outH, deep = false); val print = Print(moments, eyes, film)
         play(c, need::removeFirstOrNull) { us, up -> if (us < lights.first) { c.check(up, neg); return@play true }; val l = lights.near(us)!!; val (white, gain) = print.at(us * 1000)
-            c.receive(up, false, neg); c.scene(neg, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, view); c.look(view, Look.recipe(film), gain / l.light * 2f.pow(ev), Look.along(0), 0f, done); true }
+            c.receive(up, false, neg); c.scene(neg, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, ease, view); c.look(view, Look.recipe(film), gain / l.light * 2f.pow(ev), Look.along(0), 0f, done); true }
         Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(c.pixels(done)) }
     }
 
@@ -104,7 +104,7 @@ class Developer(private val n: Negative) {
             n.Reader(Negative.KEY, Negative.FRAME).use { r -> play(c, r::next) { us, up -> if (us < start) { c.check(up, neg); return@play true }
                 val l = lights.near(us)!!; val (white, gain) = print.at(us * 1000); c.receive(up, false, neg)
                 c.settle(neg, if (before?.eye == l.eye) calm else neg, if (before?.eye == l.eye) l.light / before!!.light else 1f, l.shot, l.read, spare); calm = spare.also { spare = calm }; before = l
-                c.scene(calm, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, view)
+                c.scene(calm, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, ease, view)
                 check(c.show(window, (us - start) * 1000) { c.look(view, recipe, gain / l.light * 2f.pow(ev), Look.along(0), (us - start) / 1e6f) }) { "The video encoder stopped" }
                 tape.catchUp(us - start); made = (us - start) / 1e6; whole = step((us - start).toFloat() / long); whole
             } }

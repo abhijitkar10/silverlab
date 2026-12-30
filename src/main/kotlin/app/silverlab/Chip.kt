@@ -207,14 +207,16 @@ class Chip(deep: Boolean) : Closeable {
     }
 
     private val scene by lazy { Step("""
-        uniform sampler2D neg; uniform mat4 place; uniform vec2 size; uniform vec3 gains; uniform mat3 colours;
+        uniform sampler2D neg; uniform mat4 place; uniform vec2 size; uniform vec3 gains, ease; uniform mat3 colours;
         void main() {
-            vec3 c = min(light0(texture(neg, (place * vec4(gl_FragCoord.xy / size, 0.0, 1.0)).xy).rgb) * gains, 1.0);
+            vec2 p = gl_FragCoord.xy / size - 0.5; float r = length(p * size) / (0.5 * length(size));
+            if (ease.x > 0.0 && r > 1e-4) p *= tan(ease.y * atan(r * ease.x)) / ease.z / r;             // as Look.bend
+            vec3 c = min(light0(texture(neg, (place * vec4(p + 0.5, 0.0, 1.0)).xy).rgb) * gains, 1.0);
             ink = vec4(srgb(clamp(colours * c, 0.0, 1.0)), 1.0);
         }""") }
-    /** Prints a negative upright in true colours: white-balanced, linear Rec.2020, stored on the sRGB curve. */
-    fun scene(neg: Sheet, place: FloatArray, gains: FloatArray, colours: FloatArray, to: Sheet) {
-        val p = scene.use(); bind(0, neg.texture); p["neg"] = 0; p["place"] = place; p["size"] = floatArrayOf(to.w.toFloat(), to.h.toFloat()); p["gains"] = gains; p["colours"] = colours; p.draw(to)
+    /** Prints a negative upright in true colours: white-balanced, linear Rec.2020, stored on the sRGB curve. [ease] is from [Look.ease]. */
+    fun scene(neg: Sheet, place: FloatArray, gains: FloatArray, colours: FloatArray, ease: FloatArray?, to: Sheet) {
+        val p = scene.use(); bind(0, neg.texture); p["neg"] = 0; p["place"] = place; p["size"] = floatArrayOf(to.w.toFloat(), to.h.toFloat()); p["gains"] = gains; p["colours"] = colours; p["ease"] = ease ?: FloatArray(3); p.draw(to)
     }
 
     // ---- Scene to look ----

@@ -26,7 +26,7 @@ class Live(private val context: Context,
     private var chip: Chip? = null; private var window: Chip.Window? = null; private var glass: SurfaceTexture? = null
     private lateinit var neg: Chip.Sheet; private lateinit var calm: Chip.Sheet; private lateinit var spare: Chip.Sheet; private val view by lazy { chip().sheet(720, 960) }
     private var phone: SurfaceTexture? = null; private var input: Surface? = null; private var processed = false
-    private var rotation = 90; private var mirror = false; private var last: Sight? = null; private var count = 0
+    private var rotation = 90; private var mirror = false; private var ease: FloatArray? = null; private var last: Sight? = null; private var count = 0
 
     // Brightness and white balance, eased from frame to frame.
     private var eye: Eye? = null; private var white: FloatArray? = null; private var gain = 0f; private var gains = floatArrayOf(1f, 1f, 1f); private var colours = PHONE
@@ -48,12 +48,12 @@ class Live(private val context: Context,
     fun hide(t: SurfaceTexture) = handler.post { window?.let { chip!!.drop(it) }; window = null; if (glass === t) glass = null; t.release() }
 
     /**
-     * Gets ready for a camera whose picture must turn by [rotation], with negatives [w] x [h]. [ready] gets the surface to fill if the phone is to
+     * Gets ready for a camera whose picture must turn by [rotation], with negatives [w] x [h], and [ease] from [Look.ease]. [ready] gets the surface to fill if the phone is to
      * make the picture itself, at size [processed], or null if RAW frames will come through [raw].
      */
-    fun open(rotation: Int, front: Boolean, w: Int, h: Int, processed: Size?, ready: (Surface?) -> Unit) = handler.post { safely("Couldn't open the live picture") {
+    fun open(rotation: Int, front: Boolean, ease: FloatArray?, w: Int, h: Int, processed: Size?, ready: (Surface?) -> Unit) = handler.post { safely("Couldn't open the live picture") {
         val c = chip(); if (this.rotation != rotation || mirror != front || this.processed != (processed != null)) { white = null; gain = 0f }
-        this.rotation = rotation; mirror = front; this.processed = processed != null; last = null; spot = null
+        this.rotation = rotation; mirror = front; this.ease = ease; this.processed = processed != null; last = null; spot = null
         if (roll == null && (!::neg.isInitialized || neg.w != w || neg.h != h)) { if (::neg.isInitialized) listOf(neg, calm, spare).forEach(c::drop); neg = c.sheet(w, h); calm = c.sheet(w, h); spare = c.sheet(w, h) }
         if (processed != null && phone == null) phone = SurfaceTexture(c.outside).apply { setOnFrameAvailableListener({ fromPhone(it) }, handler); input = Surface(this) }
         processed?.let { phone!!.setDefaultBufferSize(it.width, it.height) }
@@ -83,7 +83,7 @@ class Live(private val context: Context,
         if (count++ % 4 == 0) { c.collect()?.let { (b, of) -> judge(b, of) }; c.grid(neg, s) }
         val w = window; val r = recipe; if (w == null || r == null || gain == 0f || waiting.get() > 0) return
         c.settle(neg, if (last == null) neg else calm, last?.let { s.light / it.light } ?: 1f, s.shot, s.read, spare); calm = spare.also { spare = calm }; last = s
-        c.scene(calm, Look.place(rotation, mirror), gains, colours, view); glass?.setDefaultBufferSize(720, 960)       // Android resets it when the app comes back
+        c.scene(calm, Look.place(rotation, mirror), gains, colours, ease, view); glass?.setDefaultBufferSize(720, 960)       // Android resets it when the app comes back
         if (!c.show(w, s.time) { c.look(view, r, gain / s.light * 2f.pow(ev), Look.along(turn), SystemClock.uptimeMillis() % 100_000 / 1000f) }) { c.drop(w); window = null }
     }
 
