@@ -8,8 +8,8 @@ camcorder. Everything happens on the phone: no account, no internet, no ads.
 
 ![One photo developed on the six films](docs/films.jpg)
 
-**[Download 0.4 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.4)** (Android 13 or newer). It has everything on this page, but has only run on an Android
-emulator so far. **[Version 0.3](https://github.com/abhijitkar10/silverlab/releases/latest)** is tested on a real phone, and only takes photos: no video, camcorder looks or
+**[Download 0.4.1 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.4.1)** (Android 13 or newer). It has everything on this page, but has been tested almost
+only on an Android emulator so far. **[Version 0.3](https://github.com/abhijitkar10/silverlab/releases/latest)** is tested on a real phone, and only takes photos: no video, camcorder looks or
 Auto edit.
 
 ## What it does
@@ -33,7 +33,8 @@ Auto edit.
    you record. If you say no to the microphone, clips are silent.
 
 The phone's camera must share RAW photos with apps. Many recent phones do, and the app tells you if yours doesn't.
-Version 0.3 was tested on a Galaxy S26 (Exynos) and 0.4 only on an emulator, so reports from any phone are welcome in
+Version 0.3 was tested on a Galaxy S26 (Exynos). On that phone, 0.4 has only been installed and used to develop one photo, and
+0.4.1 has only run on an emulator, so reports from any phone are welcome in
 [Issues](https://github.com/abhijitkar10/silverlab/issues).
 
 ## Using it
@@ -83,13 +84,16 @@ keep up.
 Open a photo and tap **Auto edit**. It works in three steps:
 
 1. **Light.** Bright skies are held back and dark areas opened before the film sees the light, like dodging and burning
-   a print in a darkroom.
+   a print in a darkroom. People in dim places get a little extra light, while a night sky stays dark.
 2. **Colour.** It builds a colour lookup table (LUT) for that one photo, with the levels and colour strength it needs.
 3. **Style.** It tries all ten styles on the photo and ranks them. A style gains points for suiting the scene and for
    separating its colours. It loses points for crushing shadows, blowing out highlights or shifting skin tones.
 
 The best three are marked "Suits this photo". Change the strength, tap **Compare** to see them all, or pick **None** to
 go back. Tap **New photos** to have every new shot edited automatically.
+
+Photos you took with Silverlab open as **Original**, because they already have a film. You can still add another one. Other
+pictures open on the film you last used, and have Original as a choice.
 
 | Style | Look |
 |---|---|
@@ -229,7 +233,8 @@ picker, viewfinder, Compare and guide pick it up from there, and the tests check
 - Frames in a burst are lined up to the nearest two pixels, which softens the finest detail slightly.
 - With RAW saving on, the RAW file from a burst holds its first frame, not the merged one.
 - Suggestions don't recognise places or objects, only light, faces and colour. They cover the films, not the other looks.
-- Auto edit ranks styles with rules tuned by eye on about 20 photos, so treat its choice as a suggestion.
+- Auto edit ranks styles with rules tuned by eye on about 30 photos, so treat its choice as a suggestion.
+- Auto edit is gentler on photos with people, but it mostly notices faces turned to the camera, and misses some of those.
 - The viewfinder and video use simpler grain, glow and edges than photos, to keep up with the camera. Auto edit is for
   photos, and only shows once one is taken.
 - Video from RAW is new. It has been tested on an Android emulator, **not yet on a real phone**, so its speed, heat, battery use

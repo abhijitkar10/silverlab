@@ -227,9 +227,29 @@ object Engine {
 
     /** Quick 1/[Q]-size version without grain, for comparing films. */
     fun proof(f: Frame, film: Film, gain: Float, light: FloatArray? = null): IntArray {
+        if (film === ORIGINAL) return original(f as PictureFrame, gain, light, Q)
         val b = Bath(f, film, gain, light); val x = b.x
         return IntArray(b.w * b.h) { if (film.bw != null) b.stock.mono(x[0][it]) else b.stock.colour(x[0][it], x[1][it], x[2][it], 0f, 0f, 0f) }
             .also { px -> film.digital?.tape?.let { tape(px, b.w, b.h, f.rotation, it, f.seed) } }
+    }
+
+    private val linear = FloatArray(256) { val v = it / 255f; if (v <= .04045f) v / 12.92f else ((v + .055f) / 1.055f).pow(2.4f) }
+    /** A finished picture with only its light changed, taking every [step]th pixel. White stays white. */
+    private fun original(f: PictureFrame, gain: Float, light: FloatArray?, step: Int): IntArray {
+        val w = f.width / step; val h = f.height / step; val gw = f.width / Q; val gh = f.height / Q; val out = IntArray(w * h)
+        strips(h, 64) { a, b -> for (y in a until b) {
+            val gy = ((y * step + .5f) / Q - .5f).coerceIn(0f, gh - 1f); val v0 = gy.toInt(); val v1 = min(v0 + 1, gh - 1); val fy = gy - v0
+            for (x in 0 until w) {
+                val p = f.pixels[y * step * f.width + x * step]; var k = gain / f.gain
+                if (light != null) {
+                    val gx = ((x * step + .5f) / Q - .5f).coerceIn(0f, gw - 1f); val u0 = gx.toInt(); val u1 = min(u0 + 1, gw - 1); val fx = gx - u0
+                    k *= (light[v0 * gw + u0] * (1 - fx) + light[v0 * gw + u1] * fx) * (1 - fy) + (light[v1 * gw + u0] * (1 - fx) + light[v1 * gw + u1] * fx) * fy
+                }
+                fun lit(shift: Int): Int { val v = linear[p shr shift and 255]; return srgb[(v * k / (1 + v * (k - 1)) * (srgb.size - 1) + .5f).toInt()] shl shift }
+                out[y * w + x] = if (k == 1f) p else -0x1000000 or lit(16) or lit(8) or lit(0)
+            }
+        } }
+        return out
     }
 
     /** Colour of a large flat patch, without grain. */
@@ -269,6 +289,7 @@ object Engine {
 
     /** Develops a frame to ARGB pixels, in sensor orientation. [light] can give each area more or less exposure, at 1/[Q] size. */
     fun develop(f: Frame, film: Film, gain: Float, seed: Int = f.seed, light: FloatArray? = null): IntArray {
+        if (film === ORIGINAL) return original(f as PictureFrame, gain, light, 1)
         val w = f.width; val h = f.height; val out = IntArray(w * h)
         val bath = Bath(f, film, gain, light); val stock = bath.stock; val spent = bath.spent(); val glow = bath.glow
         val tiles = grain(film, film.frameUm / max(w, h)).tiles

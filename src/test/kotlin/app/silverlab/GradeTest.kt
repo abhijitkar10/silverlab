@@ -68,6 +68,17 @@ class GradeTest {
         val f = frame(512, 512) { _, _, _ -> .1f }; val n = f.width / Q * (f.height / Q); fun mean(l: FloatArray?) = Engine.develop(f, FILMS[0], 1f, light = l).map { parts(it)[1] }.average()
         val plain = mean(null); assertEquals(plain, mean(FloatArray(n) { 1f }), .01); assertTrue(mean(FloatArray(n) { 2f }) > plain + 15); assertTrue(mean(FloatArray(n) { .5f }) < plain - 15)
     }
+    @Test fun originalAddsNoFilm() {
+        val px = IntArray(128 * 128) { rgb(it * 7 % 256, it * 13 % 256, it * 29 % 256) }; val f = PictureFrame(px, 128, 128); fun lit(l: Float) = Engine.develop(f, ORIGINAL, f.gain, light = FloatArray(32 * 32) { l })
+        assertArrayEquals(px, Engine.develop(f, ORIGINAL, f.gain)); assertEquals(32 * 32, Engine.proof(f, ORIGINAL, f.gain).size)
+        val up = lit(2f); val down = lit(.5f)
+        for (i in px.indices) for (c in 0..2) { val v = parts(px[i])[c]; val a = parts(up[i])[c]; val b = parts(down[i])[c]; assertTrue("$v became $a and $b", if (v == 0 || v == 255) a == v && b == v else a >= v && b <= v) }
+    }
+    @Test fun peopleInDimPlacesGetLightButNightStaysDark() {
+        // Black sky on the left, someone in the shade in the middle, a lit sign on the right.
+        val f = PictureFrame(IntArray(768 * 512) { val v = intArrayOf(12, 65, 250)[it % 768 / 256]; rgb(v, v, v) }, 768, 512); val m = dodge(f); fun at(x: Int) = m[f.height / Q / 2 * (f.width / Q) + x / Q]
+        assertTrue("person ${at(384)}", at(384) > 1.5f); assertTrue("sky ${at(128)}", at(128) < 1.3f); assertTrue("sign ${at(640)}", at(640) <= 1f)
+    }
     /** Small film and camcorders shrink the photo first, so the light map has to be made for the smaller one. */
     @Test fun camcorderPhotosCanBeEditedToo() {
         val f = frame(2560, 1920) { _, y, _ -> if (y < 960) .8f else .01f }

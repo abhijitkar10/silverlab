@@ -289,7 +289,9 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 wait(false)
                 if (f == null) return@post say("Silverlab can't read that file")
                 if (!raw) say("This kind of RAW can't be read, so its preview picture is used")
-                shotGrade = if (autoEdit) BEST else PLAIN; develop(f, film, 0f, save = false); openReview()
+                // A photo from this app already has its film, and perhaps its edit.
+                val about = (f as? PictureFrame)?.about
+                shotGrade = if (autoEdit && about?.endsWith("%") != true) BEST else PLAIN; develop(f, if (about != null) ORIGINAL else film, 0f, save = false); openReview()
             }
         }
     }
@@ -301,7 +303,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         require(b.width >= 64 && b.height >= 64)
         val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
         return PictureFrame(px, b.width, b.height).also { f -> f.exif = runCatching {
-            contentResolver.openInputStream(uri)!!.use { s -> val e = ExifInterface(s); KEEP.mapNotNull { k -> e.getAttribute(k)?.let { k to it } }.toMap() } }.getOrDefault(emptyMap()) }
+            contentResolver.openInputStream(uri)!!.use { s -> val e = ExifInterface(s); if (e.getAttribute(ExifInterface.TAG_SOFTWARE) == "Silverlab") f.about = e.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION); KEEP.mapNotNull { k -> e.getAttribute(k)?.let { k to it } }.toMap() } }.getOrDefault(emptyMap()) }
     }
     @Deprecated("Fine for a plain Activity") override fun onActivityResult(code: Int, result: Int, data: Intent?) { data?.data?.let { if (code == 2) addLut(it) else load(it) } }
 
@@ -340,8 +342,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun desk(f: Frame, film: Film, ev: Float): Desk {
         val own = luts.toList(); desk?.let { if (it.frame === f && it.film === film && it.ev == ev && it.known == own.hashCode()) return it }
         val light = dodge(f); val px = Engine.proof(f, film, Engine.meter(f, film) * 2f.pow(ev), light)
-        val small = upright(px, f.width / Q, f.height / Q, f.rotation, 480).let { Bitmap.createBitmap(it, 0, 0, it.width and -2, it.height) }.copy(Bitmap.Config.RGB_565, false)
-        val people = runCatching { FaceDetector(small.width, small.height, 1).findFaces(small, arrayOfNulls(1)) > 0 }.getOrDefault(false)
+        // Two sizes, because each finds faces the other misses. ponytail: Android's own finder only knows faces turned to the camera; ML Kit also finds profiles, but adds a library.
+        val people = intArrayOf(720, 1020).any { size -> runCatching {
+            val small = upright(px, f.width / Q, f.height / Q, f.rotation, size).let { Bitmap.createBitmap(it, 0, 0, it.width and -2, it.height) }.copy(Bitmap.Config.RGB_565, false)
+            FaceDetector(small.width, small.height, 1).findFaces(small, arrayOfNulls(1)) > 0 }.getOrDefault(false) }
         val s = Scene(px, f, people); return Desk(f, film, ev, own.hashCode(), light, s, recommend(s, GRADES + own)).also { desk = it }
     }
 
@@ -356,7 +360,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
                 val pick = d?.let { if (grade === BEST) it.picks[0] else Pick(grade, strength, 0f) }
                 val (px, s) = timed("Developed ${f.width}x${f.height} EV ${f.ev} on ${film.name}") { val s = Engine.fit(f, film); Engine.develop(s, film, gain, light = d?.let { if (s === f) it.light else dodge(s) }) to s }
                 if (pick != null) timed("Edited as ${pick.grade.name} ${pick.strength}") { edit(d.scene, pick.grade, pick.strength).apply(px) }
-                val about = film.name + (if (ev == 0f) "" else String.format(Locale.US, ", %+.1f EV", ev)) + (pick?.let { ", ${it.grade.name} ${Math.round(it.strength * 100)}%" } ?: "")
+                val about = ((f as? PictureFrame)?.about?.takeIf { film === ORIGINAL } ?: film.name) + (if (ev == 0f) "" else String.format(Locale.US, ", %+.1f EV", ev)) + (pick?.let { ", ${it.grade.name} ${Math.round(it.strength * 100)}%" } ?: "")
                 pick to Print(upright(px, s.width, s.height, s.rotation, film.width), f, about, null).also { if (save) it.uri = timed("Saved") { write(it) } }
             }
             ui.post {
@@ -431,7 +435,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             if (x === f) post { smoothScrollTo(cell.left - (width - cell.width) / 2, 0) }
         }
     }
-    private fun films(pick: (Film) -> Unit) = Strip({ it.name }, { "Like ${it.like}" }, pick = pick).apply { fill(LOOKS) }
+    private fun films(pick: (Film) -> Unit) = Strip({ it.name }, { if (it === ORIGINAL) "No film added" else "Like ${it.like}" }, pick = pick).apply { fill(LOOKS) }
 
     private fun slider(name: String, steps: Int, start: Int, text: (Int) -> String, onMove: (Int) -> Unit, onDone: (Int) -> Unit): Pair<View, SeekBar> {
         val value = label(text(start), 13f, MUTED).apply { minWidth = dp(64); gravity = Gravity.END }
@@ -619,7 +623,10 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             reviewPhoto.sized(-1, 0, 1f), bar(film, edit, gap(), always).sized(-1, dp(48)), row.sized(-1, dp(48)), strength.sized(-1, dp(48)), reviewStrip.sized(-1, -2), gradeStrip.sized(-1, -2), Space(this).sized(1, dp(16)),
         ).apply { setBackgroundColor(BG); isClickable = true; visibility = View.GONE }
     }
+    /** What the open photo can be developed as. Finished pictures can also stay as they are. */
+    private fun looks() = if (shot is PictureFrame) listOf(ORIGINAL) + LOOKS else LOOKS
     private fun openReview() {
+        reviewStrip.fill(looks())
         reviewStrip.select(shotFilm); reviewSeek.progress = Math.round(shotEv * 10) + 20; reviewStrip.hint((shot as? RawFrame)?.let { suggest(it.ev) } ?: emptyList(), "Suits this light")
         tabs(shotGrade !== PLAIN); review.visibility = View.VISIBLE
     }
@@ -657,7 +664,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             }
         }
         compare.visibility = View.VISIBLE; wait(true)
-        if (!editing) return show(LOOKS, { it.name }, { l -> reviewStrip.select(l); develop(f, l, ev, save = false) }) { Engine.proof(f, it, Engine.meter(f, it) * 2f.pow(ev)) }
+        if (!editing) return show(looks(), { it.name }, { l -> reviewStrip.select(l); develop(f, l, ev, save = false) }) { Engine.proof(f, it, Engine.meter(f, it) * 2f.pow(ev)) }
         darkroom.execute {
             val d = runCatching { desk(f, film, ev) }.getOrNull(); ui.post {
                 if (d == null) { wait(false); return@post }
@@ -690,7 +697,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             list.addView(label("Best for: ${f.best}\nAvoid: ${f.avoid}\nExposure: ${f.tip}", 14f).apply { setLineSpacing(dp(3).toFloat(), 1f); setPadding(0, dp(6), 0, dp(16)) }); list.addView(rule())
         }
         list.addView(label("Auto edit", 20f, bold = true).apply { setPadding(0, dp(32), 0, dp(4)) })
-        list.addView(label("Open a photo and tap Auto edit. It evens out bright and dark areas, then colours the photo with a lookup table (LUT) made for it. The three styles that suit it best come first. To add a LUT you've downloaded, tap Add LUT and choose a 3D .cube file made for normal photos, not log video. Hold your own LUT to remove it.", 14f, MUTED).apply { setPadding(0, 0, 0, dp(8)) })
+        list.addView(label("Open a photo and tap Auto edit. Photos made in Silverlab open as Original, so they don't get a second film. It evens out bright and dark areas, then colours the photo with a lookup table (LUT) made for it. The three styles that suit it best come first. To add a LUT you've downloaded, tap Add LUT and choose a 3D .cube file made for normal photos, not log video. Hold your own LUT to remove it.", 14f, MUTED).apply { setPadding(0, 0, 0, dp(8)) })
         GRADES.forEach { list.addView(bar(label(it.name, 15f, bold = true).sized(dp(96), -2), label(it.about, 14f, MUTED).sized(0, -2, 1f)).apply { minimumHeight = dp(40) }); list.addView(rule()) }
         list.addView(label("In the viewfinder, films marked “Suits this light” fit how bright the scene is, whether it has faces, and whether it is mostly greens and blues. The app can't tell a street from a beach, so check this guide for those. In dim light it takes several photos and merges them, so hold still. Video can't do that, so it gets noisier.", 14f, MUTED).apply { setPadding(0, dp(16), 0, 0) })
         return column(bar(button("Close") { guide.visibility = View.GONE }).sized(-1, dp(48)), ScrollView(this).apply { addView(list) }.sized(-1, 0, 1f))

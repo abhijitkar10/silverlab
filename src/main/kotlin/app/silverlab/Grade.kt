@@ -195,7 +195,7 @@ fun recommend(s: Scene, grades: List<Grade> = GRADES): List<Pick> {
     return grades.map { g ->
         val full = before.map { it.copyOf().also(g.paint) }; val fl = full.map { it.copyOf().also(::toLab) }
         fun moved(which: (Int) -> Boolean): Float { var d = 0.0; var n = 1; for (i in lab.indices) if (which(i)) { n++; for (k in 0..2) d += (fl[i][k] - lab[i][k]).pow(2) }; return sqrt(d / n).toFloat() }
-        val all = moved { true }; val strength = if (all < .01f) 1f else ((if (s.people) .04f else .05f) / all).coerceIn(.4f, .9f)
+        val all = moved { true }; val strength = if (all < .01f) 1f else ((if (s.people) .04f else .05f) / all).coerceIn(.4f, if (s.people) .7f else .9f)
         val skin = if (s.people) moved { i -> hue(lab[i]) in 35f..80f && hypot(lab[i][1], lab[i][2]) in .03f..0.15f } else 0f
         Pick(g, strength, g.fit(s) + 4 * (spread(fl) - apart).coerceIn(-.03f, .04f) - 1.5f * max(0f, lost(full) - gone) - 2.5f * skin)
     }.sortedByDescending { it.score }
@@ -220,10 +220,14 @@ fun dodge(f: Frame, amount: Float = 1f): FloatArray {
     val sorted = s.sortedArray(); val lo = sorted[sorted.size / 20]; val hi = sorted[sorted.size * 19 / 20]; val centre = s.average().toFloat()
     val night = ((5 - f.ev) / 6).coerceIn(0f, 1f); val raw = if (f.raw) 1f else .6f         // finished pictures were evened out once already
     val even = ((hi - lo - 2.5f) / max(hi - lo, 1f)).coerceIn(0f, .42f) * raw
+    val grey = log2(.18f / Engine.meter(f, PORTRAIT)); val lift = if (f.raw) .65f else .9f
     val out = FloatArray(w * h)
     strips(h, 16) { y0, y1 -> for (y in y0 until y1) for (x in 0 until w) {
         val v = l[y * w + x]; val base = at(slope, x, y) * v + at(b, x, y); var stops = -even * (base - centre)
-        if (stops > 0) stops *= 1 - .65f * night                                                     // dark stays dark, and quiet
+        val under = grey - base; val seen = step(5f, 2.6f, under)                                    // 0 in black, 1 where there is something to see
+        if (stops > 0) stops *= if (f.raw) 1 - .65f * night else seen                                // dark stays dark, and quiet
+        // People in dim places sit two or three stops under grey. Lift that, but not the black of a night sky.
+        stops += lift * step(.5f, 1.8f, under) * seen
         stops += .28f * raw * (v - base).coerceIn(-1f, 1f) * (1 - .6f * night)
         val dx = x * 2f / w - 1; val dy = y * 2f / h - 1; stops -= .22f * ((dx * dx + dy * dy) / 2).pow(1.5f)
         out[y * w + x] = 2f.pow(stops.coerceIn(-1.6f, 1.5f) * amount)
