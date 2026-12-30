@@ -295,7 +295,7 @@ object Engine {
         val tiles = grain(film, film.frameUm / max(w, h)).tiles
         val gw = bath.w; val gh = bath.h; val n = stock.layers; val hal = film.halation; val bal = film.balance; val mix = film.bw
         // Digital cameras ease off sharpening in the dark, where it would mostly sharpen noise.
-        val edge = if (film.digital != null && f is RawFrame) film.edge * (f.ev / 7).coerceIn(.2f, 1f) else film.edge
+        val edge = if (film.digital != null && f.raw) film.edge * (f.ev / 7).coerceIn(.2f, 1f) else film.edge
         val mask = Grain.N - 1; val calm = calm(f)
         strips(h, 64) { y0, y1 ->
             val rgb = f.rows(y0, y1)

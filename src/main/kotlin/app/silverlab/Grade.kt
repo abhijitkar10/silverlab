@@ -27,7 +27,7 @@ class Scene(pixels: IntArray, f: Frame, val people: Boolean) {
         }
         l.sort(); val n = sample.size.toFloat(); warm = w / n; green = g / n; blue = b / n; colour = c.average().toFloat(); c.sort(); vivid = c[(n * .9f).toInt()]
         low = l[(n * .005f).toInt()]; high = l[(n * .995f).toInt()]; bright = l.average().toFloat(); range = l[(n * .95f).toInt()] - l[(n * .05f).toInt()]
-        night = if (f is RawFrame) ((5 - f.ev) / 6).coerceIn(0f, 1f) else step(.36f, .2f, bright)     // finished pictures don't say how bright it was
+        night = if (f.raw) ((5 - f.ev) / 6).coerceIn(0f, 1f) else step(.36f, .2f, bright)     // finished pictures don't say how bright it was
     }
 }
 

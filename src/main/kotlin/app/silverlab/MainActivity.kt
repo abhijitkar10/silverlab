@@ -311,7 +311,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         darkroom.execute {
             val f = runCatching { contentResolver.openFileDescriptor(uri, "r")!!.use { fd -> java.io.FileInputStream(fd.fileDescriptor).channel.use { Dng.read(it.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, it.size())) } } }.getOrNull()
                 ?: runCatching { picture(uri) }.getOrNull()
-            val raw = f is RawFrame || contentResolver.getType(uri) != "image/x-adobe-dng"
+            val raw = f?.raw == true || contentResolver.getType(uri) != "image/x-adobe-dng"
             ui.post {
                 wait(false)
                 if (f == null) return@post say("Silverlab can't read that file")
@@ -373,7 +373,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     /** How to ease the edges of [f], if a very wide lens took it and it hasn't been done. */
-    private fun easing(f: Frame) = if (f is RawFrame && prefs.getBoolean("ease", true)) Look.ease(f.exif[ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM]?.toInt() ?: 0, back = false) else null
+    private fun easing(f: Frame) = if (f.raw && prefs.getBoolean("ease", true)) Look.ease(f.exif[ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM]?.toInt() ?: 0, back = false) else null
 
     /** Gets a photo ready to edit, unless the last one still fits. Runs in the darkroom. */
     private fun desk(f: Frame, film: Film, ev: Float): Desk {
@@ -841,7 +841,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun looks() = if (shot is PictureFrame) listOf(ORIGINAL) + LOOKS else LOOKS
     private fun openReview() {
         reviewStrip.fill(looks())
-        reviewStrip.select(shotFilm); reviewSeek.progress = Math.round(shotEv * 10) + 20; reviewStrip.hint((shot as? RawFrame)?.let { suggest(it.ev) } ?: emptyList(), "Suits this light")
+        reviewStrip.select(shotFilm); reviewSeek.progress = Math.round(shotEv * 10) + 20; reviewStrip.hint(shot?.takeIf { it.raw }?.let { suggest(it.ev) } ?: emptyList(), "Suits this light")
         tabs(shotGrade !== PLAIN); review.visibility = View.VISIBLE
     }
     private fun grade(g: Grade) {
