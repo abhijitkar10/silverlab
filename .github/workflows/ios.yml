@@ -10,8 +10,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   iphone:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
+    env: { DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer }
     defaults: { run: { working-directory: ios } }
     steps:
       - uses: actions/checkout@v7
@@ -22,8 +23,8 @@ jobs:
       - name: Test on a large and a small iPhone
         run: |
           failed=0
-          for type in iPhone-17-Pro iPhone-SE-3rd-generation; do
-            id=$(xcrun simctl create "$type" "com.apple.CoreSimulator.SimDeviceType.$type")
+          for type in iPhone-18-Pro iPhone-SE-3rd-generation; do
+            id=$(xcrun simctl create "$type" "com.apple.CoreSimulator.SimDeviceType.$type") || { xcrun simctl list runtimes; xcrun simctl list devicetypes iPhone; failed=1; continue; }
             xcrun simctl bootstatus "$id" -b > /dev/null
             xcodebuild test-without-building -project Silverlab.xcodeproj -scheme Silverlab -destination "id=$id" -derivedDataPath build -resultBundlePath "$type.xcresult" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 2>&1 | grep -E "Test Case|error:|Testing failed|\*\*" || true
             xcrun xcresulttool get test-results summary --path "$type.xcresult" | grep '"result"' | head -1 | tee /dev/stderr | grep -q Passed || failed=1

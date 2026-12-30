@@ -59,6 +59,10 @@ final class Camera: NSObject {
 
     /// Only the phone's single cameras. The combined ones switch by themselves, and don't give plain RAW.
     private func find() {
+        // The system's camera service can restart, which stops every camera.
+        NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [self] n in
+            if (n.userInfo?[AVCaptureSessionErrorKey] as? AVError)?.code == .mediaServicesWereReset { queue.async { [self] in session.startRunning() } }
+        }
         func wide(_ d: AVCaptureDevice) -> Int {        // in 35 mm terms, from the widest 4:3 picture it makes
             let angle = d.formats.filter { let s = CMVideoFormatDescriptionGetDimensions($0.formatDescription); return s.width * 3 == s.height * 4 }.map { f in
                 d.isGeometricDistortionCorrectionSupported ? f.geometricDistortionCorrectedVideoFieldOfView : f.videoFieldOfView }.max() ?? 0

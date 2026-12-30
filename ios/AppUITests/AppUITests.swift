@@ -16,9 +16,9 @@ final class AppUITests: XCTestCase {
     func test1Camera() throws {
         start(); sleep(2); shot("camera")
         // Everything a photo needs is on the screen, and big enough to touch.
-        for b in ["Flash off", "Timer off", "Photos", "Settings", "Poses", "0.5x camera", "1x camera", "3x camera", "Front camera", "Last photo", "shutter"] { let e = app.buttons[b]; XCTAssertTrue(e.isHittable, b); XCTAssertGreaterThanOrEqual(min(e.frame.width, e.frame.height), 43.9, b) }
+        for b in ["Flash off", "Timer off", "Photos", "Settings", "Poses", "0.5 times zoom", "1 times zoom", "3 times zoom", "Front camera", "Last photo", "shutter"] { let e = app.buttons[b]; XCTAssertTrue(e.isHittable, b); XCTAssertGreaterThanOrEqual(min(e.frame.width, e.frame.height), 43.9, b) }
         try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
-        tap("0.5x camera"); sleep(2); shot("camera-0.5x"); tap("3x camera"); sleep(1); shot("camera-3x"); tap("Front camera"); sleep(1); shot("camera-front"); XCTAssertFalse(app.buttons["Flash off"].exists); tap("1x camera")
+        tap("0.5 times zoom"); sleep(2); shot("camera-0.5x"); tap("3 times zoom"); sleep(1); shot("camera-3x"); tap("Front camera"); sleep(1); shot("camera-front"); XCTAssertFalse(app.buttons["Flash off"].exists); tap("1 times zoom")
         finder.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)).tap(); shot("focus")
         app.sliders["Exposure"].adjust(toNormalizedSliderPosition: 0.75); let back = app.buttons["Set Exposure back to 0 EV"]; XCTAssertTrue(back.waitForExistence(timeout: 3)); sleep(1); shot("brighter"); back.tap(); XCTAssertFalse(back.waitForExistence(timeout: 1))
         tap("Timer off"); XCTAssertTrue(app.buttons["Timer 3 s"].exists); app.buttons["shutter"].tap(); XCTAssertTrue(app.staticTexts["3 seconds"].waitForExistence(timeout: 2)); shot("timer"); app.buttons["Stop the timer"].firstMatch.tap(); sleep(3); XCTAssertNotEqual(app.buttons["Last photo"].value as? String, "Developing")
