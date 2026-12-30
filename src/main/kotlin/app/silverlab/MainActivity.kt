@@ -151,6 +151,8 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
     private class Print(val bitmap: Bitmap, val frame: Frame, val about: String, var uri: Uri?)
     private var print: Print? = null
     @Volatile private var job = 0
+    private var fresh = false                       // whether the small picture shows a photo that isn't saved yet
+    private var eager = false                       // whether to open that photo as soon as it is
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -362,6 +364,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         shotGrade = if (autoEdit) BEST else PLAIN; if (rest.isEmpty()) return develop(first, film, ev, save = true)
         val film = film; val ev = ev; val n = rest.size + 1; wait(true)
         darkroom.execute {
+            peek(first, film, ev)
             val f = runCatching { timed("Merged $n frames") {
                 val m = Merge(first); m.addAll(rest); Log.d("Silverlab", "Used ${m.depth} frames per pixel"); m.result().also { it.exif = first.exif }
             } }.getOrDefault(first)
@@ -463,10 +466,15 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
         val s = Scene(px, f, people); return Desk(f, film, ev, own.hashCode(), light, s, recommend(s, GRADES + own)).also { desk = it }
     }
 
+    /** Shows a small version of a new photo at once, because developing and saving it take about a second. Runs in the darkroom. */
+    private fun peek(f: Frame, film: Film, ev: Float) = runCatching { upright(Engine.proof(f, film, Engine.meter(f, film) * 2f.pow(ev)), f.width / Q, f.height / Q, f.rotation, 512, easing(f)) }
+        .onSuccess { ui.post { fresh = true; thumb.setImageBitmap(it) } }.onFailure { Log.w("Silverlab", "No quick look", it) }
+
     private fun develop(f: Frame, film: Film, ev: Float, save: Boolean) {
         shot = f; shotFilm = film; shotEv = ev; changed = !save; val grade = shotGrade; val strength = shotStrength; wait(true)
         val mine = ++job
         darkroom.execute {
+            if (save) timed("Quick look") { peek(f, film, ev) }
             // Skip looks the user has already moved past; never skip a new photo.
             val done = if (!save && mine != job) null else runCatching {
                 val gain = Engine.meter(f, film) * 2f.pow(ev)
@@ -480,12 +488,12 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             ui.post {
                 wait(false)
                 done?.onSuccess { (pick, p) ->
-                    if (save) { p.uri?.let { small.put("$it", Bitmap.createScaledBitmap(p.bitmap, 512, 512 * p.bitmap.height / p.bitmap.width, true)) } ?: say("Couldn't save the photo. Is storage full?"); shotUri = p.uri; refresh() }
+                    if (save) { p.uri?.let { small.put("$it", Bitmap.createScaledBitmap(p.bitmap, 512, 512 * p.bitmap.height / p.bitmap.width, true)) } ?: run { eager = false; say("Couldn't save the photo. Is storage full?") }; shotUri = p.uri; refresh() }
                     if (mine == job) {
                         val bmp = p.bitmap; print = p; reviewPhoto.photo = bmp; if (save) changed = false
                         if (pick != null) { shotGrade = pick.grade; shotStrength = pick.strength }; showGrades(); showSave()
                     }
-                }?.onFailure { Log.e("Silverlab", "Couldn't develop", it); say("Couldn't develop that photo") }
+                }?.onFailure { Log.e("Silverlab", "Couldn't develop", it); say("Couldn't develop that photo"); eager = false; if (save) refresh() }
             }
         }
     }
@@ -616,7 +624,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             override fun onDraw(c: Canvas) { for (p in listOf(dark, ink)) for (i in 1..2) { val x = width * i / 3f; val y = height * i / 3f; c.drawLine(x, 0f, x, height.toFloat(), p); c.drawLine(0f, y, width.toFloat(), y, p) } }
         }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO; visibility = if (prefs.getBoolean("grid", false)) View.VISIBLE else View.GONE }
         shootStrip = films(::choose); buildPoses()
-        thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo or video"; clickable { items.firstOrNull()?.let(::view) ?: openGallery() } }
+        thumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(SURFACE); contentDescription = "Last photo or video"; clickable { if (fresh) eager = true else items.firstOrNull()?.let(::view) ?: openGallery() } }
         room = label("", 12f, MUTED).apply { setPadding(dp(8), 0, dp(4), 0) }
         busy = ProgressBar(this).apply { visibility = View.GONE }
         shutter = View(this).apply {
@@ -786,7 +794,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             if (mine != visit) return@post
             val was = items.indexOf(at); items = all; months = starts; picked.retainAll(all.toSet())
             showPicked()
-            thumb.setImageDrawable(null); all.firstOrNull()?.let { i -> face(i) { if (items.firstOrNull() == i) thumb.setImageBitmap(it) } }
+            fresh = false; if (all.isEmpty()) thumb.setImageDrawable(null); all.firstOrNull()?.let { i -> face(i) { if (items.firstOrNull() == i && !fresh) thumb.setImageBitmap(it) }; if (eager && !covered) view(i) }; eager = false
             if (viewer.visibility == View.VISIBLE) (all.find { it.uri != null && it.uri == show } ?: all.find { it == at } ?: all.getOrNull(was.coerceIn(0, max(0, all.size - 1))))?.let { if (it != at || it.uri != at?.uri) view(it) else at = it } ?: run { viewer.visibility = View.GONE }
         }
     } }
@@ -811,7 +819,7 @@ class MainActivity : Activity(), TextureView.SurfaceTextureListener {
             if (i.face != item?.face) picture.setImageDrawable(null); item = i
             note.text = if (i.video) length(i.seconds) else "RAW"; note.visibility = if (i.video || i.type.endsWith("dng")) View.VISIBLE else View.GONE
             contentDescription = "${if (i.video) "Video" else if (i.type.endsWith("dng")) "RAW photo" else "Photo"}, ${date(i.taken)}"
-            isSelected = i in picked; picture.alpha = if (isSelected) .5f else 1f; foreground = if (isSelected) GradientDrawable().apply { setStroke(dp(4), TEXT) } else null
+            val on = i in picked; stateDescription = if (on) "Selected" else null; picture.alpha = if (on) .5f else 1f; foreground = if (on) GradientDrawable().apply { setStroke(dp(4), TEXT) } else null
             face(i) { if (item?.face == i.face) picture.setImageBitmap(it) }
         }
     }
