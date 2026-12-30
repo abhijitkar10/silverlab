@@ -13,6 +13,7 @@ import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Range
 import android.util.Size
 import android.view.Surface
@@ -20,7 +21,7 @@ import java.util.Collections
 import java.io.OutputStream
 import kotlin.math.*
 
-class Lens(val id: String, val physical: String?, val label: String, val info: CC, val zoom: Float = 1f) {
+class Lens(val id: String, val physical: String?, val label: String, val info: CC, val flash: Boolean, val zoom: Float = 1f) {
     val front get() = info[CC.LENS_FACING] == CC.LENS_FACING_FRONT
     val size get() = info[CC.SCALER_STREAM_CONFIGURATION_MAP]!!.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width * it.height }
     val longEdge get() = max(size.width, size.height)
@@ -54,6 +55,8 @@ class Camera(
     private val live: Live,
     /** This lens won't stream RAW after all. */
     private val onRefused: (Lens) -> Unit,
+    /** RAW video comes in slower than asked for. */
+    private val onSlow: () -> Unit,
     private val onError: (String) -> Unit,
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
@@ -64,8 +67,11 @@ class Camera(
     private var phone: Surface? = null               // where the phone's own picture goes, if RAW frames don't stream
     private var lens: Lens? = null
     private lateinit var info: CC
-    private var video = false; private var fps = 30
+    private var video = false; private var fps = 30; private var pace = Pace(30)
     private var rolling = false; private var holdWhite = false
+    private var lamp = false                         // the light for video
+    private var flash = false                        // a flash photo is being taken
+    private var trying = 0L; private var tried = false; private var clearing = false      // since when the phone has been trying the flash, whether it has begun, and whether the camera is finishing its other frames
     private var aimed = 0f                           // our own exposure as seconds times ISO, or 0 while the phone still meters
     private val frames = ArrayDeque<Image>(); private val sights = ArrayDeque<Sight>(); private val photos = ArrayDeque<Long>()
     private var focus: MeteringRectangle? = null
@@ -89,12 +95,13 @@ class Camera(
         var main = 0f
         fun add(id: String, physical: String?, c: CC) {
             if (!c.raw()) return
-            if (c[CC.LENS_FACING] == CC.LENS_FACING_FRONT) { if (found.none { it.front }) found += Lens(id, null, "Front", c); return }
+            val flash = manager.getCameraCharacteristics(id)[CC.FLASH_INFO_AVAILABLE] == true
+            if (c[CC.LENS_FACING] == CC.LENS_FACING_FRONT) { if (found.none { it.front }) found += Lens(id, null, "Front", c, flash); return }
             if (main == 0f) main = c.reach()
             val exact = c.reach() / main; val whole = exact.roundToInt()
             val zoom = if (abs(exact - whole) < .06f * whole) whole.toFloat() else (exact * 10).roundToInt() / 10f
             val label = (if (zoom == zoom.toInt().toFloat()) "${zoom.toInt()}" else "$zoom") + "x"
-            if (found.none { it.label == label }) found += Lens(id, physical, label, c, zoom)
+            if (found.none { it.label == label }) found += Lens(id, physical, label, c, flash, zoom)
         }
         val all = manager.cameraIdList.associateWith { manager.getCameraCharacteristics(it) }
         all.forEach { (id, c) -> add(id, null, c) }
@@ -106,7 +113,7 @@ class Camera(
     @SuppressLint("MissingPermission")
     fun open(l: Lens, rate: Int, video: Boolean, phone: Surface?) = handler.post {
         val roll = rolling; val white = holdWhite; shut(); rolling = roll; holdWhite = white
-        lens = l; info = l.info; fps = rate; this.video = video; this.phone = phone; val mine = ++generation; val size = l.size
+        lens = l; info = l.info; fps = rate; pace = Pace(rate); this.video = video; this.phone = phone; val mine = ++generation; val size = l.size
         val r = if (video && phone != null) null else ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, if (phone == null) 6 else 4); reader = r
         r?.setOnImageAvailableListener({ source -> try { source.acquireNextImage()?.let { if (mine == generation) arrived(it) else it.close() } } catch (e: IllegalStateException) { } }, handler)       // all in use: the next one will do
         try {
@@ -118,6 +125,7 @@ class Camera(
                     d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, { handler.post(it) },
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(s: CameraCaptureSession) { if (mine == generation) { session = s; repeat() } }
+                            override fun onReady(s: CameraCaptureSession) { if (s === session && clearing) { clearing = false; take(1) } }
                             override fun onConfigureFailed(s: CameraCaptureSession) { if (mine == generation) { if (phone == null) onRefused(l) else onError("The ${l.label} lens isn't available") } }
                         }))
                 }
@@ -145,7 +153,7 @@ class Camera(
 
     /** Asks for an exposure, as seconds times ISO. Small changes are ignored and big ones made in steps, more slowly while recording, so brightness doesn't hunt. */
     fun expose(light: Float) = handler.post {
-        if (phone != null || lens?.manual != true || session == null) return@post
+        if (phone != null || lens?.manual != true || session == null || flash) return@post
         val old = aimed; if (old > 0 && abs(log2(light / old)) < .12f) return@post
         aimed = if (old == 0f) light else old * (light / old).pow(if (rolling) .3f else .6f); repeat()
     }
@@ -153,14 +161,14 @@ class Camera(
     fun close() { handler.post { shut(); rolling = false } }
 
     private fun shut() {
-        generation++; waiting = 0; burst.clear(); handler.removeCallbacks(unfocus); handler.removeCallbacks(giveUp); focus = null; aimed = 0f
+        generation++; waiting = 0; burst.clear(); handler.removeCallbacks(unfocus); handler.removeCallbacks(giveUp); focus = null; aimed = 0f; flash = false; trying = 0; clearing = false
         session = null; device?.close(); device = null; image?.close(); image = null; result = null; frames.forEach(Image::close); frames.clear(); sights.clear(); photos.clear()
         reader?.let { old -> live.after { old.close() } }; reader = null; phone = null     // it may still be reading a frame
     }
 
     private fun request(template: Int, target: Surface) = device!!.createCaptureRequest(template).apply {
         addTarget(target); val range = info[CC.SENSOR_INFO_EXPOSURE_TIME_RANGE]; val isos = info[CC.SENSOR_INFO_SENSITIVITY_RANGE]
-        if (aimed > 0 && range != null && isos != null) {
+        if (aimed > 0 && range != null && isos != null && !flash) {
             // Our own exposure. Amplifying past what the sensor does itself would only throw highlights away.
             val top = min(isos.upper, info[CC.SENSOR_MAX_ANALOG_SENSITIVITY] ?: isos.upper); val beat = (result0?.get(Res.STATISTICS_SCENE_FLICKER)).let { if (it == Res.STATISTICS_SCENE_FLICKER_50HZ) .01 else if (it == Res.STATISTICS_SCENE_FLICKER_60HZ) 1 / 120.0 else Exposure.mains(java.util.TimeZone.getDefault().id) }
             val (t, iso) = Exposure.shutter(aimed.toDouble(), if (video) .5 / fps else 1 / 60.0, if (video) .98 / fps else 1 / 15.0, beat, range.lower / 1e9..range.upper / 1e9, isos.lower..top)
@@ -171,6 +179,7 @@ class Camera(
             // Let the shutter run as long as the camera allows in the dark. Video keeps a steady pace, or the nearest this phone has.
             info[CC.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]?.let { all -> if (video) all.minByOrNull { abs(it.upper - fps) + abs(it.lower - fps) } else all.filter { it.upper == 30 }.minByOrNull { it.lower } }?.let { set(CR.CONTROL_AE_TARGET_FPS_RANGE, it) }
         }
+        if (flash) set(CR.CONTROL_AE_MODE, CR.CONTROL_AE_MODE_ON_ALWAYS_FLASH) else if (lamp) set(CR.FLASH_MODE, CR.FLASH_MODE_TORCH)
         if (phone != null) {
             // The looks add their own sharpening, and a plain sRGB curve can be turned back into light.
             if (info[CC.EDGE_AVAILABLE_EDGE_MODES]?.contains(CR.EDGE_MODE_OFF) == true) set(CR.EDGE_MODE, CR.EDGE_MODE_OFF)
@@ -198,8 +207,9 @@ class Camera(
         session?.setRepeatingRequest(moving().build(), object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: CR, total: TotalCaptureResult) {
                 if (s !== session) return                 // late news from a camera that's been closed
+                if (trying != 0L) meter(total)
                 val l = lens ?: return; val r: Res = l.physical?.let { total.physicalCameraTotalResults[it] } ?: total
-                if (phone == null) { sights += sight(l, r); if (sights.size > 8) sights.removeFirst(); pair() }
+                if (phone == null) { sights += sight(l, r); if (sights.size > 8) sights.removeFirst(); pair(); if (video && pace.slow(r[Res.SENSOR_TIMESTAMP] ?: 0)) onSlow() }
                 if (count++ % 10 == 0) { result0 = total; onLight(light(r), total[Res.STATISTICS_FACES]?.size ?: 0) }
             }
         }, handler)
@@ -218,11 +228,27 @@ class Camera(
         handler.removeCallbacks(unfocus); if (!rolling) handler.postDelayed(unfocus, 5000)
     }
 
-    /** Takes [frames] photos in a row. [deviceTurn] is how far the phone is rotated clockwise; [raw] opens a file for the DNG, or null to skip it. */
-    fun shoot(deviceTurn: Int, frames: Int, raw: (() -> OutputStream?)?) = handler.post {
+    /** Turns the video light on or off. */
+    fun light(on: Boolean) = handler.post { if (lamp != on) { lamp = on; repeat() } }
+
+    /** Takes [frames] photos in a row, or one with [flash]. [deviceTurn] is how far the phone is rotated clockwise; [raw] opens a file for the DNG, or null to skip it. */
+    fun shoot(deviceTurn: Int, frames: Int, flash: Boolean, raw: (() -> OutputStream?)?) = handler.post {
         val l = lens; val s = session; if (l == null || s == null) return@post onError("Camera isn't ready yet")
-        turn = upright(l, deviceTurn); rawOut = raw; result = null; image?.close(); image = null; burst.clear(); photos.clear(); waiting = frames
+        turn = upright(l, deviceTurn); rawOut = raw; result = null; image?.close(); image = null; burst.clear(); photos.clear()
         handler.removeCallbacks(giveUp); handler.postDelayed(giveUp, 6000)
+        if (!flash) return@post take(frames)
+        // How bright a flash has to be depends on what it hits, so the phone tries it first and picks the exposure.
+        this.flash = true; trying = SystemClock.elapsedRealtime(); tried = false; repeat()
+        attempt { s.capture(moving().apply { set(CR.CONTROL_AE_PRECAPTURE_TRIGGER, CR.CONTROL_AE_PRECAPTURE_TRIGGER_START) }.build(), null, handler) }
+    }
+    private fun meter(r: Res) {
+        val busy = r[Res.CONTROL_AE_STATE] == Res.CONTROL_AE_STATE_PRECAPTURE; tried = tried || busy
+        if (!(tried && !busy) && SystemClock.elapsedRealtime() - trying < 3000) return
+        // With viewfinder frames still in the queue, a Galaxy S26 fires four frames too early. So let them finish first.
+        trying = 0; clearing = true; attempt { session?.stopRepeating() }
+    }
+    private fun take(frames: Int) {
+        val s = session ?: return; waiting = frames
         attempt {
             val q = request(CameraDevice.TEMPLATE_STILL_CAPTURE, reader!!.surface).apply { if (frames > 1 && aimed == 0f) set(CR.CONTROL_AE_LOCK, true) }.build()
             s.captureBurst(Collections.nCopies(frames, q), object : CameraCaptureSession.CaptureCallback() {
@@ -238,17 +264,20 @@ class Camera(
     private fun finish() {
         if (waiting > 0) return
         val img = image; val total = result; val l = lens ?: return
-        if (img == null || total == null) { if (handler.hasCallbacks(giveUp)) return; image?.close(); image = null; return onError("That photo didn't come through") }
-        handler.removeCallbacks(giveUp); image = null; result = null; val rest = burst.toMutableList(); burst.clear()
+        if (img == null || total == null) { if (handler.hasCallbacks(giveUp)) return; flashed(); image?.close(); image = null; return onError("That photo didn't come through") }
+        val lit = flashed(); handler.removeCallbacks(giveUp); image = null; result = null; val rest = burst.toMutableList(); burst.clear()
         try {
             val r: Res = l.physical?.let { total.physicalCameraTotalResults[it] } ?: total
             rawOut?.let { open ->
                 val exif = when (turn) { 90 -> 6; 180 -> 3; 270 -> 8; else -> 1 }
                 runCatching { open()?.use { o -> DngCreator(l.info, r).setOrientation(exif).writeImage(o, img) } }.onFailure { onError("Couldn't save the RAW file") }
             }
-            onShot(read(img, l, r), rest)
+            onShot(read(img, l, r, lit && total[Res.FLASH_STATE] == Res.FLASH_STATE_FIRED), rest)
         } catch (e: Exception) { onError("Couldn't read that photo") } finally { img.close() }
     }
+
+    /** Ends a flash photo, and says whether it was one. */
+    private fun flashed() = flash.also { if (it) { flash = false; trying = 0; clearing = false; repeat() } }
 
     private fun pixels(img: Image): ShortArray {
         val w = img.width; val h = img.height; val plane = img.planes[0]; val data = ShortArray(w * h)
@@ -259,8 +288,10 @@ class Camera(
 
     private fun black(c: CC, r: Res) = r[Res.SENSOR_DYNAMIC_BLACK_LEVEL] ?: FloatArray(4) { c[CC.SENSOR_BLACK_LEVEL_PATTERN]?.getOffsetForIndex(it % 2, it / 2)?.toFloat() ?: 0f }
     private fun white(c: CC, r: Res) = (r[Res.SENSOR_DYNAMIC_WHITE_LEVEL] ?: c[CC.SENSOR_INFO_WHITE_LEVEL] ?: 1023).toFloat()
-    private fun read(img: Image, l: Lens, r: Res): RawFrame {
-        return RawFrame.balanced(pixels(img), img.width, img.height, l.info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0, black(l.info, r), white(l.info, r), l.eye, light(r), turn).apply { exif = buildMap {
+    /** A flash lights its subject like daylight, however dark the room is. */
+    private fun read(img: Image, l: Lens, r: Res, lit: Boolean): RawFrame {
+        return RawFrame.balanced(pixels(img), img.width, img.height, l.info[CC.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] ?: 0, black(l.info, r), white(l.info, r), l.eye, if (lit) max(light(r), 10f) else light(r), turn).apply { exif = buildMap {
+            put("Flash", if (lit) "1" else "0")
             put("Make", android.os.Build.MANUFACTURER); put("Model", android.os.Build.MODEL)
             r[Res.SENSOR_EXPOSURE_TIME]?.let { put("ExposureTime", "${it / 1e9}") }; r[Res.LENS_APERTURE]?.let { put("FNumber", "$it") }
             r[Res.SENSOR_SENSITIVITY]?.let { put("ISOSpeedRatings", "$it") }; r[Res.LENS_FOCAL_LENGTH]?.let { put("FocalLength", "${(it * 1000).roundToInt()}/1000") }

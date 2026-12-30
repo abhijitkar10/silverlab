@@ -8,9 +8,9 @@ camcorder. Everything happens on the phone: no account, no internet, no ads.
 
 ![One photo developed on the six films](docs/films.jpg)
 
-**[Download 0.4.1 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.4.1)** (Android 13 or newer). It has everything on this page, but has been tested almost
-only on an Android emulator so far. **[Version 0.3](https://github.com/abhijitkar10/silverlab/releases/latest)** is tested on a real phone, and only takes photos: no video, camcorder looks or
-Auto edit.
+**[Download 0.5 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.5)** (Android 13 or newer). It has everything on this page. Photos, flash and video were tested on a
+Galaxy S26. The screens for browsing photos have only run on an Android emulator so far. The older
+**[version 0.3](https://github.com/abhijitkar10/silverlab/releases/tag/v0.3)** only takes photos: no video, camcorder looks or Auto edit.
 
 ## What it does
 
@@ -21,6 +21,8 @@ Auto edit.
 - Develops a 12-megapixel photo in under a second on a Galaxy S26.
 - **Auto edit** evens out the light, then picks a colour style that suits the photo. You can add your own LUTs too.
 - Merges 4 to 8 frames in dim light, leaving out anything that moved.
+- Has a flash for photos, a light for video, a timer and grid lines.
+- Shows everything you've shot in one place, to swipe through, edit, share or delete.
 - Develops photos you already have, including uncompressed RAW (DNG) files.
 
 ![The app: an edited photo, the edit styles side by side, and the guide](docs/app.jpg)
@@ -33,47 +35,66 @@ Auto edit.
    you record. If you say no to the microphone, clips are silent.
 
 The phone's camera must share RAW photos with apps. Many recent phones do, and the app tells you if yours doesn't.
-Version 0.3 was tested on a Galaxy S26 (Exynos). On that phone, 0.4 has only been installed and used to develop one photo, and
-0.4.1 has only run on an emulator, so reports from any phone are welcome in
-[Issues](https://github.com/abhijitkar10/silverlab/issues).
+Silverlab has only been tested on one phone, a Galaxy S26 (Exynos) with Android 17, so reports from any other phone are
+welcome in [Issues](https://github.com/abhijitkar10/silverlab/issues).
 
 ## Using it
 
 - Tap the picture to focus. Either volume key takes a photo.
 - Films marked "Suits this light" fit the brightness, any faces, and scenes that are mostly green or blue.
-- After a shot, tap the small picture to change the film or exposure, or tap **Compare** to see every look.
-- **Open**, or Share from another app, develops an existing photo. RAW files from this app work best.
-  Compressed RAW files, such as Expert RAW's, open as their preview picture.
+- Tap the small picture to see your last shot, or **Photos** to see them all. Swipe to move between them.
+- **Edit** changes the film or exposure of a photo, and **Compare** shows it in every look. Your changes are saved as a new
+  photo. **Delete** moves a photo or clip to the phone's bin.
+- **Flash** can be off, automatic or on. The phone tries the flash first to set the exposure, so a flash photo takes two or
+  three seconds. It lights things close to you, and does little in sunshine.
+- **Settings** has grid lines, and saves a RAW file with each photo if you want one.
+- **Open other**, under Photos, or Share from another app, develops a photo that Silverlab didn't take. RAW files from this
+  app work best. Compressed RAW files, such as Expert RAW's, open as their preview picture.
 
 **Video:** choose a look, tap **Video**, then the red button. While recording you can still change lens, change the exposure
-and tap to focus. When you stop, the clip is developed in the background and then appears in your gallery. Tap the small
-picture to watch it, share it, or develop it again with another film or brightness.
+and tap to focus. When you stop, the clip is developed in the background. It then appears in your gallery and under
+**Photos**, where you can play it, share it, or tap **Change look** to develop it again with another film or brightness.
 
 Photos and videos are saved in `Pictures/Silverlab`.
 
 ## Video: storage, heat and battery
 
-Silverlab doesn't record finished video. It stores what the sensor saw as a **negative**, and develops that afterwards. This
-is why you can change your mind later, and why it costs more than normal video.
+Silverlab stores what the sensor saw as a **negative**, and develops it when you stop filming. That lets you change your
+mind about the look later, but it costs more than normal video.
 
-| Size | Picture | Storage the app aims for, a minute |
+These were measured on a Galaxy S26 at the Standard size, in clips of about a minute of a bright, still scene. A busier scene
+takes more storage.
+
+| | From the sensor (RAW) | From the phone |
+|---|---|---|
+| Speed it could hold | 12 frames a second | 24 frames a second |
+| Frames lost | 0 of 794 | 0 of 1,565 |
+| Storage a minute, negative and clip | 210 MB | 720 MB |
+| Time to develop the clip | 11 seconds | 15 seconds |
+
+**RAW video is choppy on the S26.** It sends RAW at 24 frames a second for about three seconds, then slows to between 13 and
+16, because its camera software converts every RAW frame on the main processor. Silverlab notices and switches to a steady 12,
+which didn't lose a frame in two minutes. For smooth video, choose **The phone** in Settings. That adds the look on top of the
+maker's own colour, sharpening and noise removal. Faster phones may do better in RAW.
+
+| Size | Picture | Most the app aims to use, a minute |
 |---|---|---|
 | Small | 960 x 720 | 420 MB |
 | Standard (default) | 1440 x 1080 | 910 MB |
 | High | 2016 x 1512 | 1.6 GB |
 
-That is the negative and the finished clip together. These are the app's targets, **not measurements**. After your first clip,
-Settings shows what it really used. The time you have left is shown beside the record button.
+After your first clip, Settings shows what it really used. The time you have left is shown beside the record button.
 
 - **Heat and battery:** filming keeps the camera, graphics chip and storage busy, so expect a warm phone and a faster drain.
-  How warm and how fast hasn't been measured yet. The app warns you when the phone gets hot, or when storage or battery run
+  After half an hour of test clips on the charger, the S26's battery was at 41 to 42 °C and the app was showing its heat
+  warning. How fast filming drains the battery hasn't been measured. The app warns you when the phone gets hot, or when storage or battery run
   low. It stops and saves your clip before any of them becomes a problem, and tells you why.
 - **Developing** pauses while the phone is hot or you're filming. If the app or phone restarts, unfinished clips
   are developed the next time you open Silverlab.
 - **Negatives** are kept inside the app until you delete them in Settings, one by one or all at once. Removing the app deletes
   them too. Finished clips stay in your gallery.
 
-In video mode, **Settings** also lets you choose 24 or 30 frames a second, turn sound off, delete each negative once its clip
+**Settings** also lets you choose 12, 24 or 30 frames a second, turn sound off, delete each negative once its clip
 is saved, develop only while charging, or use the phone's own processed picture, which is less work for a phone that can't
 keep up.
 
@@ -81,7 +102,7 @@ keep up.
 
 ![Four photos on film, beside Auto edit's first choice for each](docs/edits.jpg)
 
-Open a photo and tap **Auto edit**. It works in three steps:
+Open a photo, tap **Edit**, then **Auto edit**. It works in three steps:
 
 1. **Light.** Bright skies are held back and dark areas opened before the film sees the light, like dodging and burning
    a print in a darkroom. People in dim places get a little extra light, while a night sky stays dark.
@@ -166,7 +187,7 @@ is big and its video wobbles and flickers slightly.
 each group of red, green and blue pixels into one, shrinks the picture and stores it on a logarithmic curve, which keeps
 detail in both shadows and highlights. That goes into a 10-bit video file, the negative. The look, noise removal, grain,
 glow, sharpening and tape effects are only added when it is developed. Films and Reel 1974 run at 24 frames a second and the
-rest at 30, unless you choose otherwise. Clips are 4:3.
+rest at 30, unless the phone can't keep up or you choose otherwise. Clips are 4:3.
 
 **White balance and exposure** are Silverlab's own. White balance finds the daylight or lamp that best explains the colours in
 the RAW picture. Exposure looks at the RAW brightness, protects highlights, and sets the shutter and ISO itself.
@@ -237,8 +258,9 @@ picker, viewfinder, Compare and guide pick it up from there, and the tests check
 - Auto edit is gentler on photos with people, but it mostly notices faces turned to the camera, and misses some of those.
 - The viewfinder and video use simpler grain, glow and edges than photos, to keep up with the camera. Auto edit is for
   photos, and only shows once one is taken.
-- Video from RAW is new. It has been tested on an Android emulator, **not yet on a real phone**, so its speed, heat, battery use
-  and sound timing are unknown. If it can't keep up, the app tells you. Try the Small size, or **The phone** in Settings.
+- Video from RAW looks softer than the phone's own, because nothing sharpens it first.
+- Sound is within about 50 thousandths of a second of the picture, and starts up to a second into a clip.
+- Flash was only tested in daylight on the S26, where it lit nearby shade slightly. It hasn't been tried in the dark.
 - Video can't merge several shots like photos do, so it is noisier in dim light.
 - Wide lenses bend straight lines slightly, and Silverlab doesn't correct that.
 - The picture freezes for a moment when you change lens while recording. You can't switch between the front and back cameras.
