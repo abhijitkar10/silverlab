@@ -168,6 +168,7 @@ class RawFrame(
     /** Malvar-He-Cutler demosaic of a white-balanced strip. */
     override fun rows(y0: Int, y1: Int): FloatArray {
         val w = width; val h = height; val m = matrix; val out = FloatArray((y1 - y0) * w * 3)
+        if (Native.ready) { Native.rows(data, w, h, y0, y1, mosaic, under, black, FloatArray(4) { gains[mosaic[it]] / (white - black[it]) }, m, out); return out }
         val bw = w + 4; val b = FloatArray(bw * (y1 - y0 + 4))   // 2-pixel mirrored border
         for (y in y0 - 2 until y1 + 2) {
             val sy = if (y < 0) -y else if (y >= h) 2 * h - 2 - y else y

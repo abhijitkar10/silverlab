@@ -7,7 +7,7 @@ import kotlin.math.*
 
 /**
  * Reads RAW photos (DNG files) from any phone: what the sensor saw, or the merged RAW that phones make from several shots; uncompressed or
- * in lossless JPEG. Files over about 12 megapixels are averaged down to that, which keeps their light and saves the memory.
+ * in lossless JPEG or JPEG XL. Files over about 12 megapixels are averaged down to that, which keeps their light and saves the memory.
  */
 object Dng {
     private const val LONG = 4300
@@ -34,7 +34,7 @@ object Dng {
         val raw = (listOf(root) + (root[330]?.let { t -> (0 until t.count.coerceAtMost(8)).map { folder(t.value(it).toInt()) } } ?: emptyList()))
             .filter { it.int(262) in CFA..LINEAR && it.int(254) and 1 == 0 }.maxByOrNull { it.int(256).toLong() * it.int(257) } ?: return null
         val w = raw.int(256); val h = raw.int(257); val full = raw.int(262) == LINEAR; val n = raw.int(277, 1); val bits = raw.int(258, 16); val packing = raw.int(259, 1)
-        if (w !in 64..20000 || h !in 64..20000 || raw.int(262) != CFA && !full || n != (if (full) 3 else 1) || bits !in 8..16 || packing != 1 && packing != 7 || raw.int(339, 1) == 3 || raw.int(284, 1) != 1) return null
+        if (w !in 64..20000 || h !in 64..20000 || raw.int(262) != CFA && !full || n != (if (full) 3 else 1) || bits !in 8..16 || packing != 1 && packing != 7 && packing != 52546 || raw.int(339, 1) == 3 || raw.int(284, 1) != 1) return null
         val cells = if (full) null else raw[33422] ?: return null; val cfa = if (cells == null) 0 else RawFrame.MOSAIC.indexOfFirst { m -> cells.count == 4 && m.indices.all { m[it] == cells.value(it).toInt() } }
         if (cfa < 0 || 50721 !in root) return null
 
@@ -59,7 +59,7 @@ object Dng {
         if (tw !in 1..20000 || th !in 1..20000) return null
         IntStream.range(0, min(starts.count, across * ((h + th - 1) / th))).parallel().forEach { i ->
             val x0 = i % across * tw; var y = i / across * th; val start = starts.value(i).toInt(); val part = b.duplicate().position(start).limit(min(start + sizes.value(i), b.capacity().toDouble()).toInt()) as ByteBuffer
-            if (packing == 7) Ljpeg.read(part, tw * n) { put(x0, y++, it) } else {
+            if (packing == 7) Ljpeg.read(part, tw * n) { put(x0, y++, it) } else if (packing == 52546) Jxl.read(part, tw, if (tiled) th else min(th, h - y), n) { put(x0, y++, it) } else {
                 val row = ShortArray(tw * n); val bytes = ByteArray((row.size * bits + 7) / 8); val little = b.order() == ByteOrder.LITTLE_ENDIAN
                 for (r in 0 until min(min(th, h - y), part.remaining() / bytes.size)) { part.get(bytes); var p = 0
                     if (bits == 16) for (x in row.indices) { val one = bytes[p++].toInt() and 255; val two = bytes[p++].toInt() and 255; row[x] = (if (little) two shl 8 or one else one shl 8 or two).toShort() }
