@@ -7,8 +7,8 @@ android {
         applicationId = "app.silverlab"
         minSdk = 30   // window insets, and moving photos to the bin, came with Android 11
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.6"
+        versionCode = 9
+        versionName = "0.7"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release"; targets += "silverlab" } }      // also in debug builds, which would be too slow otherwise
     }

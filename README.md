@@ -8,9 +8,8 @@ camcorder. There's an early [iPhone version](#iphone) too, for photos only. Ever
 
 ![One photo developed on the six films](docs/films.jpg)
 
-**[Download 0.5 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.5)** (Android 13 or newer). It has everything on this page. Photos, flash and video were tested on a
-Galaxy S26. The screens for browsing photos have only run on an Android emulator so far. The older
-**[version 0.3](https://github.com/abhijitkar10/silverlab/releases/tag/v0.3)** only takes photos: no video, camcorder looks or Auto edit.
+**[Download 0.7 beta](https://github.com/abhijitkar10/silverlab/releases/tag/v0.7)** (Android 11 or newer). It has everything on this page. It was tested on a Galaxy S26
+and on Android emulators, not yet on other real phones.
 
 ## What it does
 
