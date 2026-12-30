@@ -157,7 +157,9 @@ class Chip(deep: Boolean) : Closeable {
     private var plate = 0; private var plateW = 0; private var plateH = 0; private var crate = 0; private var crateSize = 0
     /** Takes black off a RAW frame, joins each 2x2 mosaic cell into one point, shrinks that to fit [to], and stores it on the log curve. Nothing else. */
     fun expose(data: ByteBuffer, stride: Int, w: Int, h: Int, s: Sight, to: Sheet) {
-        if (plateW != w || plateH != h) { if (plate != 0) glDeleteTextures(1, intArrayOf(plate), 0); glActiveTexture(GL_TEXTURE0); plate = texture(GL_TEXTURE_2D, GL_NEAREST); glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16UI, w / 2, h); plateW = w; plateH = h }
+        check(stride % 4 == 0) { "Rows of $stride bytes" }
+        if (plateW != w || plateH != h) { if (plate != 0) glDeleteTextures(1, intArrayOf(plate), 0); glActiveTexture(GL_TEXTURE0); plate = texture(GL_TEXTURE_2D, GL_NEAREST); plateW = 0; glGetError()
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16UI, w / 2, h); check(glGetError() == GL_NO_ERROR) { "A ${w}x$h frame is too big" }; plateW = w; plateH = h }
         // Copied to the chip's own memory first, so the driver can fetch it while we carry on.
         val size = min(data.remaining(), stride * h); if (crate == 0) { val b = IntArray(1); glGenBuffers(1, b, 0); crate = b[0] }
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, crate); if (crateSize != size) { glBufferData(GL_PIXEL_UNPACK_BUFFER, size, null, GL_STREAM_DRAW); crateSize = size }
@@ -173,16 +175,19 @@ class Chip(deep: Boolean) : Closeable {
 
     private val receive by lazy { Step("""
         uniform samplerExternalOES film; uniform mat4 place; uniform vec2 size; uniform float phone; uniform mat3 mend; uniform vec3 shift;
-        void main() { vec3 c = texture(film, (place * vec4(gl_FragCoord.xy / size, 0.0, 1.0)).xy).rgb; ink = vec4(phone > 0.5 ? code(linear(c)) : mend * c + shift, 1.0); }""", external = true) }
-    /** Copies a frame from [outside]: a stored negative, or the phone's own processed picture, which is put back on the log curve. [place] is where each point comes from. */
-    fun receive(place: FloatArray, phone: Boolean, to: Sheet) {
-        val p = receive.use(); bind(0, outside, GLES11Ext.GL_TEXTURE_EXTERNAL_OES); p["film"] = 0; p["place"] = place; p["size"] = floatArrayOf(to.w.toFloat(), to.h.toFloat()); p["phone"] = if (phone) 1f else 0f
+        void main() { vec3 c = texture(film, (place * vec4(gl_FragCoord.xy / size, 0.0, 1.0)).xy).rgb; ink = vec4(phone > 0.0 ? code(pow(linear(c), vec3(phone))) : mend * c + shift, 1.0); }""", external = true) }
+    /**
+     * Copies a frame from [outside]: a stored negative, or if [phone] is above 0 the phone's own processed picture, which is put back on the log curve. Below 1, [phone] also takes out
+     * some of the contrast the phone added. [place] is where each point comes from.
+     */
+    fun receive(place: FloatArray, phone: Float, to: Sheet) {
+        val p = receive.use(); bind(0, outside, GLES11Ext.GL_TEXTURE_EXTERNAL_OES); p["film"] = 0; p["place"] = place; p["size"] = floatArrayOf(to.w.toFloat(), to.h.toFloat()); p["phone"] = phone
         p["mend"] = mend.copyOf(9); p["shift"] = mend.copyOfRange(9, 12); p.draw(to)
     }
     /** What to do to a stored negative's colours, from [Chart.mend]. */
     private var mend = FloatArray(12) { if (it < 9 && it % 4 == 0) 1f else 0f }
     /** Measures the chart at the start of a negative, just received from [place], for all the frames after it. */
-    fun check(place: FloatArray, on: Sheet) { receive(place, false, on); grid(on, Sight(0, 1f, 0f, 0f, 0f)); collect()?.let { (b, _) -> mend = Chart.mend(Chart.read(Curve.codes(b))) } }
+    fun check(place: FloatArray, on: Sheet) { receive(place, 0f, on); grid(on, Sight(0, 1f, 0f, 0f, 0f)); collect()?.let { (b, _) -> mend = Chart.mend(Chart.read(Curve.codes(b))) } }
     /** Fills the window being shown with [Chart]. */
     fun chart(w: Int, h: Int) { glEnable(GL_SCISSOR_TEST); Chart.SPOTS.forEachIndexed { i, c -> glScissor(i % 4 * w / 4, (2 - i / 4) * h / 3, w / 4, h / 3); glClearColor(c[0], c[1], c[2], 1f); glClear(GL_COLOR_BUFFER_BIT) }; glDisable(GL_SCISSOR_TEST) }
 
