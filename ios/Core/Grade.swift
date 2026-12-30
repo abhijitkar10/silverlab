@@ -96,7 +96,7 @@ final class Lut {
 // ---- Colour tools. Colours are RGB from 0 to 1 as shown on screen, changed in place. ----
 
 typealias Colour = SIMD3<Float>
-@inline(__always) private func unpack(_ p: UInt32) -> Colour { Colour(Float(p >> 16 & 255), Float(p >> 8 & 255), Float(p & 255)) / 255 }
+@inline(__always) private func unpack(_ p: UInt32) -> Colour { let r = Float(p >> 16 & 255), g = Float(p >> 8 & 255), b = Float(p & 255); return Colour(r, g, b) / 255 }
 private func luma(_ c: Colour) -> Float { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
 private func linear(_ v: Float) -> Float { let v = clamp(v, 0, 1); return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
 private func screen(_ v: Float) -> Float { let v = clamp(v, 0, 1); return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055 }

@@ -69,7 +69,7 @@ enum Dng {
         let top = whole(seen[0]) + whole(from[1]) & -2, left = whole(seen[1]) + whole(from[0]) & -2, cw = whole(min(size[0], seen[3] - Float(left))), ch = whole(min(size[1], seen[2] - Float(top)))
         guard 64...w ~= cw && 64...h ~= ch && top >= 0 && left >= 0 else { return nil }
         let k = (max(cw, ch) + LONG - 1) / LONG, cell = full ? 1 : 2, outW = cw / (k * cell) * cell, outH = ch / (k * cell) * cell
-        let limit = clamp(Float(try raw[50717]?.value() ?? Double(1 << bits - 1)), 1, 65535), most = UInt16(limit); var down = 0; while (Int(most) >> down) * k * k > 65535 { down += 1 }; let scale = Float(k * k) / Float(1 << down)
+        let full16: Int = 1 << bits - 1, said: Double = try raw[50717]?.value() ?? Double(full16), limit: Float = clamp(Float(said), 1, 65535), most = UInt16(limit); var down = 0; while (Int(most) >> down) * k * k > 65535 { down += 1 }; let scale = Float(k * k) / Float(1 << down)
         let curve = try raw[50712].map { t in try (0..<min(max(t.count, 1), 65536)).map { UInt16(truncatingIfNeeded: whole(try t.value($0))) } }
         let tiled = raw[322] != nil; guard let starts = raw[tiled ? 324 : 273], let sizes = raw[tiled ? 325 : 279], starts.count > 0 else { return nil }
         let tw = tiled ? try int(raw, 322) : w, th = tiled ? try int(raw, 323) : clamp(try int(raw, 278, (h + starts.count - 1) / starts.count), 1, h)
@@ -95,7 +95,7 @@ enum Dng {
                         let row = Plane<UInt16>(tw * n), length = (tw * n * bits + 7) / 8
                         for r in 0..<min(tall, part.count / length) { let bytes = part.baseAddress! + r * length
                             if bits == 16 { for x in 0..<tw * n { let v = bytes.loadUnaligned(fromByteOffset: x * 2, as: UInt16.self); row[x] = b.little ? UInt16(littleEndian: v) : UInt16(bigEndian: v) } }
-                            else { var pool = 0, have = 0, p = 0; for x in 0..<tw * n { while have < bits { pool = (pool << 8 | Int(bytes.load(fromByteOffset: p, as: UInt8.self))) & 0xffffffff; p += 1; have += 8 }; have -= bits; row[x] = UInt16(pool >> have & (1 << bits - 1)) } }
+                            else { let mask: Int = 1 << bits - 1; var pool = 0, have = 0, p = 0; for x in 0..<tw * n { while have < bits { let next = Int(bytes.load(fromByteOffset: p, as: UInt8.self)); pool = (pool << 8 | next) & 0xffffffff; p += 1; have += 8 }; have -= bits; row[x] = UInt16(pool >> have & mask) } }
                             put(x0, y0 + r, row.p)
                         }
                     }

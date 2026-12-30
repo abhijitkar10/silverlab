@@ -280,13 +280,16 @@ final class RawFrame: Frame {
     static func times(a: [Float], b: [Float]) -> [Float] { (0..<9).map { let r = $0 / 3 * 3, c = $0 % 3; return a[r] * b[c] + a[r + 1] * b[c + 3] + a[r + 2] * b[c + 6] } }
     private static func inverse(_ m: [Float]) -> [Float] {
         func minor(_ r: Int, _ c: Int) -> Float { m[(r + 1) % 3 * 3 + (c + 1) % 3] * m[(r + 2) % 3 * 3 + (c + 2) % 3] - m[(r + 1) % 3 * 3 + (c + 2) % 3] * m[(r + 2) % 3 * 3 + (c + 1) % 3] }
-        let det = Float((0..<3).reduce(0.0) { $0 + Double(m[$1] * minor(0, $1)) })
+        let parts: [Double] = (0..<3).map { c in Double(m[c] * minor(0, c)) }, det = Float(parts.reduce(0, +))
         return (0..<9).map { minor($0 % 3, $0 / 3) / det }
     }
     /// Forward matrices are optional; the daylight one can be worked out from the colour matrix.
     private static func forward(_ colour: [Float]) -> [Float] {
-        let grey = (0..<3).map { colour[$0 * 3] * 0.9505 + colour[$0 * 3 + 1] + colour[$0 * 3 + 2] * 1.089 }
-        let m = times(a: D65_TO_D50, b: inverse(colour)); return (0..<9).map { m[$0] * grey[$0 % 3] }
+        let m = times(a: D65_TO_D50, b: inverse(colour))
+        return (0..<9).map { (i: Int) -> Float in
+            let c = i % 3 * 3, x: Float = colour[c] * 0.9505, z: Float = colour[c + 2] * 1.089
+            return m[i] * (x + colour[c + 1] + z)
+        }
     }
 
     /**

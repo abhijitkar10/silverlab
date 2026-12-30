@@ -33,8 +33,8 @@ enum Engine {
 
     private static let X_MIN: Float = -4, X_STEP: Float = 8.5 / 16384
     private static let srgb = Plane<UInt32>(1 << 16) {
-        let v = Double($0) / 65535
-        return UInt32(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055) + 0.5)
+        let v = Double($0) / 65535, code: Double = v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055
+        return UInt32(255 * code + 0.5)
     }
 
     /// A film's curves, ready to use.
@@ -79,7 +79,7 @@ enum Engine {
                     let b = at.reduce(0) { $0 + ($1 - mid) * density(c, $1) } / spread
                     slope[c] = Float(b); grey[c] = Float(at.reduce(0) { $0 + density(c, $1) } / Double(at.count) - b * mid)
                 }
-                let lift = Float((0..<3).reduce(0) { $0 + (density($1, 0) - Double(grey[$1])) / Double(slope[$1]) } / 3)
+                let off: [Double] = (0..<3).map { c in (density(c, 0) - Double(grey[c])) / Double(slope[c]) }, lift = Float(off.reduce(0, +) / 3)
                 for c in 0..<3 { grey[c] = (grey[c] + lift * slope[c] + Float(density(c, 0))) / 2 }
             }
             func spread(_ c: Int, _ j: Int, _ lx: Double) -> Double { let p = developed(c, j, lx); return (Double(film.curves[c][j * 3]) * p * (1 - p)).squareRoot() * Double(SIZES[j]) }
@@ -182,7 +182,7 @@ enum Engine {
         let t = clamp((ev + 2) / 5, 0, 1), u = clamp((ev - 3) / 5, 0, 1)
         // The floor stops pitch-black areas from swinging the exposure. It's higher at night, so a black sky stays black.
         let floor = mean(luma) * (0.15 - 0.13 * Double(u)) + 1e-5, sum = luma.reduce(0.0) { $0 + log(Double($1) + floor) }
-        let key = 0.05 + 0.04 * t + 0.09 * u, top = luma.sorted()[min(Int(Float(luma.count) * 0.98), luma.count - 1)]
+        let key: Float = 0.05 + 0.04 * t + 0.09 * u, high: Int = Int(Float(luma.count) * 0.98), top = luma.sorted()[min(high, luma.count - 1)]
         return clamp(min(key / Float(exp(sum / Double(luma.count))), film.headroom / max(top, 1e-4)), 0.25, 64)
     }
     static func meter(f: Frame, film: Film) -> Float {
@@ -275,7 +275,7 @@ enum Engine {
                         let (u0, u1, fx) = between(Float(x * step), Float(Q), gw)
                         k *= (light[v0 * gw + u0] * (1 - fx) + light[v0 * gw + u1] * fx) * (1 - fy) + (light[v1 * gw + u0] * (1 - fx) + light[v1 * gw + u1] * fx) * fy
                     }
-                    func lit(_ shift: UInt32) -> UInt32 { let v = linear[Int(p >> shift & 255)]; return srgb[Int(clamp(v * k / (1 + v * (k - 1)) * 65535 + 0.5, 0, 65535))] << shift }
+                    func lit(_ shift: UInt32) -> UInt32 { let v: Float = linear[Int(p >> shift & 255)], to: Float = v * k / (1 + v * (k - 1)); return srgb[Int(clamp(to * 65535 + 0.5, 0, 65535))] << shift }
                     out[y * w + x] = k == 1 ? p : 0xff000000 | lit(16) | lit(8) | lit(0)
                 }
             } } } }
