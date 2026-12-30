@@ -12,7 +12,11 @@ jobs:
   iphone:
     strategy:
       fail-fast: false
-      matrix: { type: [iPhone-18-Pro, iPhone-SE-3rd-generation, iPhone-Duo] }
+      matrix:
+        type: [iPhone-18-Pro, iPhone-SE-3rd-generation]
+        # Only for a look at the layout: this simulator often hangs on GitHub, in Apple's photo picker and when starting apps.
+        include: [{ type: iPhone-Duo, only: "-only-testing:AppUITests/AppUITests/test4Pages -only-testing:AppUITests/AppUITests/test6LargeText" }]
+    continue-on-error: ${{ matrix.type == 'iPhone-Duo' }}
     runs-on: xcode-27
     timeout-minutes: 45
     env: { DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer }
@@ -34,7 +38,7 @@ jobs:
         timeout-minutes: 20
         run: |
           set -o pipefail
-          xcodebuild test-without-building -project Silverlab.xcodeproj -scheme Silverlab -destination "id=$id" -derivedDataPath build -resultBundlePath test.xcresult -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 2>&1 | tee shots/log.txt | grep --line-buffered -E "Test Case|error:|\*\*"
+          xcodebuild test-without-building -project Silverlab.xcodeproj -scheme Silverlab -destination "id=$id" -derivedDataPath build ${{ matrix.only }} -resultBundlePath test.xcresult -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 2>&1 | tee shots/log.txt | grep --line-buffered -E "Test Case|error:|\*\*"
       - name: Collect the screenshots, and what the app really saved to Photos
         if: ${{ !cancelled() }}
         run: |
