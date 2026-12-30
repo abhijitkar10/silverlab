@@ -8,17 +8,17 @@ private struct Writer {
 }
 
 /// A small DNG, 80 x 64, with the tags phones write. `tiles` hold `n` colours a pixel, each a strip of `rows` rows.
-private func dng(little: Bool = true, packing: Int = 1, n: Int = 1, bits: Int = 16, rows: Int = 32, tiles: [[UInt8]], extra: [Int: [Int]] = [:], maps: [UInt8]? = nil) -> Data {
+private func dng(little: Bool = true, packing: Int = 1, n: Int = 1, bits: Int = 16, rows: Int = 32, tiles: [[UInt8]], extra: [Int: [Int]] = [:], ratios: [Int: [Double]] = [:], maps: [UInt8]? = nil, corners: [UInt8]? = nil) -> Data {
     var w = Writer(bytes: [UInt8](repeating: 0, count: 20000 + tiles.reduce(0) { $0 + $1.count }), little: little), free = 1000, tags: [Int: (Int) -> Void] = [:]
     w.bytes[0] = little ? 0x49 : 0x4d; w.bytes[1] = w.bytes[0]; w.put(2, 42, 2); w.put(4, 8, 4)
     func tag(_ id: Int, _ type: Int, _ size: Int, _ v: [Int]) { tags[id] = { p in w.put(p + 2, type, 2); w.put(p + 4, v.count, 4); var at = p + 8; if v.count * size > 4 { w.put(p + 8, free, 4); at = free; free += v.count * size }
         for (i, x) in v.enumerated() { if type == 5 || type == 10 { w.put(at + i * 8, x, 4); w.put(at + i * 8 + 4, type == 5 ? -1 : 10000, 4) } else { w.put(at + i * size, x, size) } } } }
-    func ratio(_ id: Int, _ v: Double...) { tag(id, 10, 8, v.map { Int(($0 * 10000).rounded()) }) }
+    func ratio(_ id: Int, _ v: Double...) { ratio(id, v) }; func ratio(_ id: Int, _ v: [Double]) { tag(id, 10, 8, v.map { Int(($0 * 10000).rounded()) }) }
     var at = 20000; let starts = tiles.map { t in defer { at += t.count }; w.bytes.replaceSubrange(at..<at + t.count, with: t); return at }
     for (id, v) in [256: [80], 257: [64], 258: [bits], 259: [packing], 262: [n == 1 ? 32803 : 34892], 277: [n], 273: starts, 278: [rows], 279: tiles.map(\.count), 274: [6], 50714: [Int](repeating: 64, count: n == 1 ? 4 : 3), 50713: n == 1 ? [2, 2] : [1, 1], 50717: [1023], 34855: [100]] { tag(id, 4, 4, v) }
     tag(33422, 1, 1, [1, 2, 0, 1]); tag(272, 2, 1, "Cam\0".utf8.map(Int.init)); ratio(33437, 1.8); tag(33434, 5, 8, [42949673])      // 1/100 s over 2^32 - 1, as some phones write it
     ratio(50728, 0.5, 1, 0.6); ratio(50721, 0.9, -0.3, -0.1, -0.4, 1.3, 0.1, -0.05, 0.2, 0.6); ratio(50964, 0.6, 0.3, 0.06, 0.3, 0.7, 0, 0.02, 0.1, 0.7)
-    if let maps { tag(51009, 7, 1, maps.map(Int.init)) }; for (id, v) in extra { tag(id, 4, 4, v) }
+    if let maps { tag(51009, 7, 1, maps.map(Int.init)) }; if let corners { tag(51022, 7, 1, corners.map(Int.init)) }; for (id, v) in extra { tag(id, 4, 4, v) }; for (id, v) in ratios { ratio(id, v) }
     w.put(8, tags.count, 2); for (i, t) in tags.sorted(by: { $0.key < $1.key }).enumerated() { w.put(10 + i * 12, t.key, 2); t.value(10 + i * 12) }
     return Data(w.bytes)
 }
@@ -70,9 +70,23 @@ func files(_ folder: String) {
     map.put(60, Int(bitPattern: UInt(1.0.bitPattern)), 8); map.put(68, Int(bitPattern: UInt(1.0.bitPattern)), 8); map.put(96, Int(Float(1).bitPattern), 4); map.put(100, Int(Float(3).bitPattern), 4)
     let evened = numbers(Dng.read(file: dng(rows: 64, tiles: [plain(mosaic)], maps: map.bytes)))
     check(evened.count == mosaic.count && evened.indices.allSatisfy { i in let far = (Double(i % 80) + 0.5) / 80, want = Double(mosaic[i] - 64) * (1 + 2 * far) + 64; return abs(Double(evened[i]) - max(0, min(1023, want))) <= 0.51 }, "the lens map is used wrong")
+    // What some phones write: tags with nothing in them, shuffled rows, and how they balanced colours without how this phone differs from its model.
+    let halves = [plain(Array(mosaic[..<2560])), plain(Array(mosaic[2560...]))]; func photo(_ extra: [Int: [Int]] = [:], _ ratios: [Int: [Double]] = [:]) -> RawFrame? { Dng.read(file: dng(tiles: halves, extra: extra, ratios: ratios)) as? RawFrame }
+    check(numbers(photo([50712: []])) == mosaic, "a tag with nothing in it should be ignored"); check(photo([50975: [2]]) == nil && photo([52547: [2]]) == nil, "shuffled rows were accepted")
+    let model = [0.9, -0.3, -0.1, -0.4, 1.3, 0.1, -0.05, 0.2, 0.6], by = [1.2, 1, 0.8], told = photo([:], [50727: by])!.gains, done = photo([:], [50721: model.indices.map { model[$0] * by[$0 / 3] }])!.gains
+    check(zip(told, done).allSatisfy { abs($0 - $1) < 2e-3 } && told != photo()!.gains, "colours the camera already scaled are balanced wrong")
+    // The phone's own white balance counts only when ours is far off.
+    func grey(_ shot: [Float]?) -> [Float] { White.estimate(grid: (0..<300).map { [0.2, 0.4, 0.25][$0 % 3] }, ev: 12, eye: Eye(light1: 21, forward1: nil, forward2: nil, colour1: model.map { Float($0) }, colour2: nil, shot: shot)) }
+    let ours = grey(nil), moved = grey([ours[0] * 4, 2, ours[2] * 2]); check(grey([ours[0] * 2.6, 2, ours[2] * 2]) == ours && abs(moved[0] - ours[0] * 2) < 1e-5 && moved[1] == 1 && abs(moved[2] - ours[2]) < 1e-5, "the phone's white balance is used wrong")
+    // Opcode 3: the corners get twice the light, and the middle keeps its own. Opcodes 7 and 8 would change colours, so they're refused.
+    var bend = Writer(bytes: [UInt8](repeating: 0, count: 76), little: false); for (at, x) in [(0, 1), (4, 3), (8, 0x01030000), (16, 56)] { bend.put(at, x, 4) }
+    for (i, x) in [1, 0, 0, 0, 0, 0.5, 0.5].enumerated() { bend.put(20 + i * 8, Int(bitPattern: UInt(x.bitPattern)), 8) }
+    let lit = numbers(Dng.read(file: dng(tiles: halves, corners: bend.bytes))); func gain(_ x: Int, _ y: Int) -> Double { let i = y * 80 + x; return Double(lit[i] - 64) / Double(mosaic[i] - 64) }
+    check(lit.count == mosaic.count && abs(gain(40, 32) - 1) < 0.01 && abs(gain(79, 1) - 2) < 0.15 && abs(gain(60, 32) - 1 - 20.5 * 20.5 / 2624) < 0.02, "an iPhone's corners are evened out wrong")
+    for id: UInt8 in [7, 8] { check(Dng.read(file: dng(tiles: halves, maps: [0, 0, 0, 1, 0, 0, 0, id] + [UInt8](repeating: 0, count: 12))) == nil, "values on a curve were accepted") }
     // Files that can't be read say so, and damaged ones never stop the app.
     check(Dng.read(file: dng(packing: 8, rows: 64, tiles: [plain(mosaic)])) == nil && Dng.read(file: Data(repeating: 255, count: 64)) == nil && Dng.read(file: Data()) == nil, "a strange file was accepted")
-    for good in [dng(tiles: [plain(Array(mosaic[..<2560])), plain(Array(mosaic[2560...]))], maps: map.bytes), dng(packing: 7, n: 3, rows: 64, tiles: [ljpeg(colours, 80, 3, 4, every: 8)])] { for i in 0..<3000 {
+    for good in [dng(tiles: halves, maps: map.bytes, corners: bend.bytes), dng(packing: 7, n: 3, rows: 64, tiles: [ljpeg(colours, 80, 3, 4, every: 8)])] { for i in 0..<3000 {
         var bad = good; if i % 3 == 0 { bad = bad.prefix(1 + any(bad.count - 1)) }
         for _ in 0..<5 { let at = i % 2 == 0 ? any(min(1500, bad.count)) : bad.count > 20100 ? 20000 + any(100) : any(bad.count); bad[at] = UInt8(any(256)) }
         if let f = Dng.read(file: bad) { _ = Engine.proof(f: f, film: PORTRAIT, gain: Engine.meter(f: f, film: PORTRAIT)) }

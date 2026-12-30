@@ -1,12 +1,13 @@
 import Foundation
 
 /// How one camera sees colour, as measured by its maker: matrices from XYZ to the camera's RGB (`colour1`, `colour2`) and from
-/// balanced RGB back (`forward1`, `forward2`), under two lamps. `light1` is the Exif code of the first.
+/// balanced RGB back (`forward1`, `forward2`), under two lamps. `light1` is the Exif code of the first. `shot` is what the phone took for
+/// grey in this one picture, if known: only a check on ours.
 final class Eye: CustomStringConvertible {
-    let light1: Int, forward1: [Float]?, forward2: [Float]?, colour1: [Float], colour2: [Float]?
+    let light1: Int, forward1: [Float]?, forward2: [Float]?, colour1: [Float], colour2: [Float]?, shot: [Float]?
     private let lamps = Once<[(Float, Float)]>()
-    init(light1: Int, forward1: [Float]?, forward2: [Float]?, colour1: [Float], colour2: [Float]?) {
-        self.light1 = light1; self.forward1 = forward1; self.forward2 = forward2; self.colour1 = colour1; self.colour2 = colour2
+    init(light1: Int, forward1: [Float]?, forward2: [Float]?, colour1: [Float], colour2: [Float]?, shot: [Float]? = nil) {
+        self.light1 = light1; self.forward1 = forward1; self.forward2 = forward2; self.colour1 = colour1; self.colour2 = colour2; self.shot = shot
     }
     /// From RGB balanced for `neutral`, which is what grey looks like to the camera, to linear Rec.2020.
     func matrix(neutral: [Float]) -> [Float] { RawFrame.colour(neutral: neutral, light1: light1, dayForward: forward1, warmForward: forward2, dayColour: colour1, warmColour: colour2) }
@@ -61,7 +62,9 @@ enum White {
         // Then lean towards the greyest patches, as real lamps are often a little green or pink.
         var sr: Float = 0, sb: Float = 0, sw = 0.05 * all
         for i in votes { let k = near(i, at, 0.1); sr += k * (i.r - at.0); sb += k * (i.b - at.1); sw += k }
-        return [exp(at.0 + sr / sw), 1, exp(at.1 + sb / sw)]
+        let ours = [exp(at.0 + sr / sw), 1, exp(at.1 + sb / sw)]; guard let shot = eye.shot else { return ours }
+        // Some phones describe their own colours wrongly, and then ours is far off: usually under 0.33 from the phone's, but over 0.5 on those.
+        return hypot(log(ours[0] * shot[1] / shot[0]), log(ours[2] * shot[1] / shot[2])) > 0.45 ? shot.map { $0 / shot[1] } : ours
     }
 }
 

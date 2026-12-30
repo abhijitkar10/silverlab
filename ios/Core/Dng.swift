@@ -1,13 +1,22 @@
 import Foundation
 import ImageIO
+import os
 
 /**
  Reads RAW photos (DNG files) from any phone: what the sensor saw, or the merged RAW that phones make from several shots;
- uncompressed, in lossless JPEG or in JPEG XL. Files over about 12 megapixels are averaged down to that, which keeps their light and
- saves the memory.
+ uncompressed, in lossless JPEG or in JPEG XL. Big files are averaged down to 16 megapixels or less, which keeps their light and saves
+ the memory.
  */
 enum Dng {
-    private static let LONG = 4300, CFA = 32803, LINEAR = 34892
+    private static let CFA = 32803, LINEAR = 34892
+    /// The longest edge to keep: enough for 16 megapixels, or 12 when the phone has little memory left for us.
+    private static var long: Int {
+        #if os(iOS)
+        os_proc_available_memory() > 1_000_000_000 ? 4700 : 4300
+        #else
+        4700
+        #endif
+    }
     /// How a file's picture is packed: not at all, lossless JPEG, JPEG XL.
     private static let PLAIN = 1, JPEG = 7, JXL = 52546
     /// Exif codes for warm lamps.
@@ -45,7 +54,7 @@ enum Dng {
     }
     private typealias Folder = [Int: Tag]
     private static func folder(_ f: Bytes, _ at: Int) throws -> Folder {
-        var tags = Folder(); for i in 0..<(try f.u16(at)) { let p = at + 2 + i * 12, t = try f.u16(p + 2), type = t == 13 ? 4 : min(t, 12), n = try f.u32(p + 4)
+        var tags = Folder(); for i in 0..<(try f.u16(at)) { let p = at + 2 + i * 12, t = try f.u16(p + 2), type = t == 13 ? 4 : min(t, 12), n = try f.u32(p + 4); if n == 0 { continue }      // iPhones write some tags with nothing in them
             tags[try f.u16(p)] = Tag(type: type, count: n, at: SIZE[type] * n <= 4 ? p + 8 : try f.u32(p + 8), file: f) }
         return tags
     }
@@ -62,13 +71,14 @@ enum Dng {
         guard let raw = try folders.filter({ try CFA...LINEAR ~= int($0, 262) && int($0, 254) & 1 == 0 }).max(by: { try area($0) < area($1) }) else { return nil }
         let w = try int(raw, 256), h = try int(raw, 257), kind = try int(raw, 262), full = kind == LINEAR, n = try int(raw, 277, 1), bits = try int(raw, 258, 16), packing = try int(raw, 259, 1)
         guard 64...20000 ~= w && 64...20000 ~= h && (full || kind == CFA) && n == (full ? 3 : 1) && 8...16 ~= bits, [PLAIN, JPEG, JXL].contains(packing), try int(raw, 339, 1) != 3 && int(raw, 284, 1) == 1 else { return nil }
+        guard try int(raw, 50975, 1) == 1 && int(raw, 52547, 1) == 1 else { return nil }      // shuffled rows and columns
         guard root[50721] != nil, let cfa = full ? 0 : try raw[33422].flatMap({ cells in try RawFrame.MOSAIC.firstIndex { m in try cells.count == 4 && m.indices.allSatisfy { m[$0] == whole(try cells.value($0)) } } }) else { return nil }
 
         // The part meant to be seen, starting on a whole mosaic cell, and how many cells of it make one of ours.
         let seen = try raw[50829]?.floats(4) ?? [0, 0, Float(h), Float(w)], from = try raw[50719]?.floats(2) ?? [0, 0], size = try raw[50720]?.floats(2) ?? [Float(w), Float(h)]
         let top = whole(seen[0]) + whole(from[1]) & -2, left = whole(seen[1]) + whole(from[0]) & -2, cw = whole(min(size[0], seen[3] - Float(left))), ch = whole(min(size[1], seen[2] - Float(top)))
         guard 64...w ~= cw && 64...h ~= ch && top >= 0 && left >= 0 else { return nil }
-        let k = (max(cw, ch) + LONG - 1) / LONG, cell = full ? 1 : 2, outW = cw / (k * cell) * cell, outH = ch / (k * cell) * cell
+        let long = long, k = (max(cw, ch) + long - 1) / long, cell = full ? 1 : 2, outW = cw / (k * cell) * cell, outH = ch / (k * cell) * cell
         let full16: Int = 1 << bits - 1, said: Double = try raw[50717]?.value() ?? Double(full16), limit: Float = clamp(Float(said), 1, 65535), most = UInt16(limit); var down = 0; while (Int(most) >> down) * k * k > 65535 { down += 1 }; let scale = Float(k * k) / Float(1 << down)
         let curve = try raw[50712].map { t in try (0..<min(max(t.count, 1), 65536)).map { UInt16(truncatingIfNeeded: whole(try t.value($0))) } }
         let tiled = raw[322] != nil; guard let starts = raw[tiled ? 324 : 273], let sizes = raw[tiled ? 325 : 279], starts.count > 0 else { return nil }
@@ -106,9 +116,9 @@ enum Dng {
 
         let white = limit * scale, grid = try raw[50713]?.floats(2) ?? (raw[50714]?.count == 4 ? [2, 2] : [1, 1]), gr = clamp(whole(grid[0]), 1, 8), gc = clamp(whole(grid[1]), 1, 8), dark = try raw[50714]?.floats(gr * gc * n) ?? [Float](repeating: 0, count: gr * gc * n)
         let black = full ? (0..<3).map { c in Float(mean((0..<gr * gc).map { dark[$0 * 3 + c] })) * scale } : (0..<4).map { dark[$0 / 2 % gr * gc + $0 % 2 % gc] * scale }
-        if let t = raw[51009] {
+        for id in [51009, 51022] { guard let t = raw[id] else { continue }
             let over = seen[3] - seen[1], tall = seen[2] - seen[0]
-            try shade(Bytes(b: try b.part(t.at, t.count), little: false), &data, outW, outH, n, black, white, ((Float(left) - seen[1]) / over, (Float(top) - seen[0]) / tall, Float(k) / over, Float(k) / tall))
+            try shade(Bytes(b: try b.part(t.at, t.count), little: false), mosaic: id == 51009, &data, outW, outH, n, black, white, ((Float(left) - seen[1]) / over, (Float(top) - seen[0]) / tall, Float(k) / over, Float(k) / tall))
         }
 
         let extra = try root[34665].map { try folder(b, whole(try $0.value())) } ?? [:]; func find(_ id: Int) -> Tag? { extra[id] ?? root[id] ?? raw[id] }
@@ -116,10 +126,12 @@ enum Dng {
         let seconds = try number(33434), aperture = try number(33437), iso = try number(34855)
         // Each camera's own small differences from its model's matrix.
         func colour(_ id: Int, _ own: Int) throws -> [Float]? {
-            guard let m = try root[id]?.floats(9), let by = try root[own]?.floats(9) else { return try root[id]?.floats(9) }
-            let gain = try root[50727]?.floats(3) ?? [1, 1, 1]; return RawFrame.times(a: by, b: m).enumerated().map { $1 * gain[$0 / 3] }
+            guard let m = try root[id]?.floats(9) else { return nil }
+            let gain = try root[50727]?.floats(3) ?? [1, 1, 1], by = try root[own]?.floats(9); return (by.map { RawFrame.times(a: $0, b: m) } ?? m).enumerated().map { $1 * gain[$0 / 3] }
         }
-        let eye = Eye(light1: LAMPS.contains(try int(root, 50778, 21)) ? 17 : 21, forward1: try root[50964]?.floats(9), forward2: try root[50965]?.floats(9), colour1: try colour(50721, 50723)!, colour2: try colour(50722, 50724))
+        let shot = try root[50728]?.floats(3)
+        let eye = Eye(light1: LAMPS.contains(try int(root, 50778, 21)) ? 17 : 21, forward1: try root[50964]?.floats(9), forward2: try root[50965]?.floats(9), colour1: try colour(50721, 50723)!, colour2: try colour(50722, 50724),
+                      shot: shot?.allSatisfy { $0 > 0 && $0.isFinite } == true ? shot : nil)
         let ev = seconds != nil && aperture != nil && iso != nil ? brightness(aperture: aperture!, seconds: seconds!, iso: iso!) : 8, turn = [3: 180, 6: 90, 8: 270][try int(root, 274)] ?? 0
         let f: Frame = full ? FullFrame.balanced(data: data, width: outW, height: outH, black: black, white: white, eye: eye, ev: ev, rotation: turn)
             : RawFrame.balanced(data: data, width: outW, height: outH, cfa: cfa, black: black, white: white, eye: eye, ev: ev, rotation: turn)
@@ -151,14 +163,29 @@ enum Dng {
     }
 
     /**
-     Evens out the darker corners every lens has, by the maps many phones keep in the file (DNG opcode 9, GainMap). `place` is where our
-     first pixel sits in the picture the maps cover, across and down, and how far apart our pixels are there.
-     ponytail: other opcodes are left out, such as the one that straightens a lens's 1 or 2% of bend.
+     Evens out the darker corners every lens has, by the maps many phones keep in the file (DNG opcode 9, GainMap; only for the sensor's
+     own values, so if `mosaic`) or the curve that iPhones do (opcode 3, FixVignetteRadial). `place` is where our first pixel sits in the
+     picture they cover, across and down, and how far apart our pixels are there.
+     ponytail: other opcodes are left out, such as the one that straightens a lens's 1 or 2% of bend. Two would change the colours, so
+     those files are refused.
      */
-    private static func shade(_ o: Bytes, _ data: inout [UInt16], _ w: Int, _ h: Int, _ n: Int, _ black: [Float], _ white: Float, _ place: (Float, Float, Float, Float)) throws {
+    private static func shade(_ o: Bytes, mosaic: Bool, _ data: inout [UInt16], _ w: Int, _ h: Int, _ n: Int, _ black: [Float], _ white: Float, _ place: (Float, Float, Float, Float)) throws {
+        @inline(__always) func lift(_ data: UnsafeMutableBufferPointer<UInt16>, _ x: Int, _ y: Int, _ c: Int, _ g: Float) {
+            let at = (y * w + x) * n + c, dark = n == 1 ? black[y % 2 * 2 + x % 2] : black[c]; data[at] = UInt16(truncatingIfNeeded: Int(clamp((Float(data[at]) - dark) * g + dark + 0.5, 0, white)))
+        }
         var at = 4
         for _ in 0..<min(try o.u32(0), 64) {
-            let id = try o.u32(at), next = at + 16 + (try o.u32(at + 12)), p = at + 16; at = next; if id != 9 { continue }
+            let id = try o.u32(at), next = at + 16 + (try o.u32(at + 12)), p = at + 16; at = next; if id == 7 || id == 8 { throw Damaged() }      // values stored on a curve, as Adobe does
+            if id == 3 {
+                let k = try (0..<7).map { Float(Double(bitPattern: try o.number(p + $0 * 8, as: UInt64.self))) }, k0 = k[0], k1 = k[1], k2 = k[2], k3 = k[3], k4 = k[4], cx = k[5], cy = k[6]
+                let wide = place.3 / place.2, far = Float(hypot(Double(max(cx, 1 - cx) * wide), Double(max(cy, 1 - cy))))
+                data.withUnsafeMutableBufferPointer { data in strips(h, 32) { y0, y1 in for y in y0..<y1 {
+                    let v = (place.1 + (Float(y) + 0.5) * place.3 - cy) / far
+                    for x in 0..<w { let u = (place.0 + (Float(x) + 0.5) * place.2 - cx) * wide / far, r = u * u + v * v
+                        let g: Float = 1 + r * (k0 + r * (k1 + r * (k2 + r * (k3 + r * k4)))); for c in 0..<n { lift(data, x, y, c, g) } }
+                } } }
+            }
+            guard id == 9 && mosaic else { continue }
             func int(_ i: Int) throws -> Int { try o.u32(p + i * 4) }
             func double(_ i: Int) throws -> Double { Double(bitPattern: try o.number(p + 40 + i * 8, as: UInt64.self)) }
             let top = try int(0), left = try int(1), plane = try int(4), planes = try int(5), down = try int(6), over = try int(7), mv = try int(8), mh = try int(9), mp = try o.u32(p + 72)
@@ -172,7 +199,7 @@ enum Dng {
                     for i in 0..<mh { line[i] = map[(a * mh + i) * mp + q] * (1 - v + Float(a)) + map[(b * mh + i) * mp + q] * (v - Float(a)) }
                     for x in stride(from: over == 1 ? 0 : left % 2, to: w, by: over) {
                         let u = near((Double(place.0) + (Double(x) + 0.5) * Double(place.2) - oh) / sh, mh), l = Int(u), g = line[l] + (line[min(l + 1, mh - 1)] - line[l]) * (u - Float(l))
-                        let at = (y * w + x) * n + c, dark = n == 1 ? black[y % 2 * 2 + x % 2] : black[c]; data[at] = UInt16(truncatingIfNeeded: Int(clamp((Float(data[at]) - dark) * g + dark + 0.5, 0, white)))
+                        lift(data, x, y, c, g)
                     }
                 } }
             } }

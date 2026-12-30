@@ -66,7 +66,8 @@ enum Dng { static func read(file: Data) -> Frame? }
 Opens DNG files from any phone, as a `RawFrame` or a `FullFrame` with `rotation`, `ev` and `exif` (Android's Exif names: `Make`, `Model`,
 `DateTime`, `DateTimeOriginal`, `ExposureTime`, `FNumber`, `ISOSpeedRatings`, `FocalLength` as `6810/1000`, `FocalLengthIn35mmFilm`). nil means it can't be
 read, whatever the reason: another kind of file, a packing we don't know, or damage. Fall back to the system's picture then. Load big
-files with `Data(contentsOf: url, options: .mappedIfSafe)`. Photos over about 12 megapixels come back averaged down to that.
+files with `Data(contentsOf: url, options: .mappedIfSafe)`. Big photos come back averaged down to 16 megapixels or less, or 12 when
+the phone has under 1 GB of memory left for the app.
 
 ## Engine.swift
 
@@ -120,8 +121,9 @@ func suggest(ev: Float, faces: Int = 0, natural: Bool = false) -> [Film]
 
 ```swift
 final class Eye: CustomStringConvertible {
-    let light1: Int, forward1, forward2: [Float]?, colour1: [Float], colour2: [Float]?
-    init(light1: Int, forward1: [Float]?, forward2: [Float]?, colour1: [Float], colour2: [Float]?)      // light1 is an Exif lamp code: 17 or 21
+    let light1: Int, forward1, forward2: [Float]?, colour1: [Float], colour2, shot: [Float]?
+    init(light1: Int, forward1: [Float]?, forward2: [Float]?, colour1: [Float], colour2: [Float]?, shot: [Float]? = nil)
+                    // light1 is an Exif lamp code: 17 or 21. shot is the file's AsShotNeutral, three numbers above 0
     func matrix(neutral: [Float]) -> [Float]
     static func of(text: String) -> Eye                     // reads back `description`
 }
