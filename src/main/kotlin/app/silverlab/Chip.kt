@@ -8,6 +8,7 @@ import android.view.Surface
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import kotlin.math.*
 
 /** What the camera was doing for one frame. */
@@ -24,6 +25,10 @@ class Sight(
     val black: FloatArray = FloatArray(4), val white: Float = 1023f, val cfa: Int = 0,
     /** Null if the phone has already worked out the colours. */
     val eye: Eye? = null,
+    /** What evens out the lens's dark corners, if the RAW still has them. */
+    val shade: Shade? = null,
+    /** What the phone took for grey, as [Eye.shot]. */
+    val grey: FloatArray? = null,
 )
 
 /** The log curve a negative is stored on. It spreads the numbers evenly over the stops, and keeps a little below black so noise still averages out. */
@@ -95,10 +100,10 @@ class Chip(deep: Boolean) : Closeable {
 
     fun window(s: Surface, w: Int, h: Int) = Window(w, h, eglCreateWindowSurface(display, config, s, intArrayOf(EGL_NONE), 0).also { check(it != EGL_NO_SURFACE) { "Graphics error ${eglGetError()}" } })
     fun drop(w: Window) { rest(); eglDestroySurface(display, w.egl) }
-    /** Draws on [w] and hands it over. False if whatever was showing it has gone. */
-    fun show(w: Window, time: Long, draw: () -> Unit): Boolean {
+    /** Draws on [w] and hands it over. False if whatever was showing it has gone. With [all], waits until the last picture has been taken, so none is lost, and otherwise a new one may replace it. */
+    fun show(w: Window, time: Long, all: Boolean = false, draw: () -> Unit): Boolean {
         if (!eglMakeCurrent(display, w.egl, w.egl, egl)) { rest(); return false }
-        eglSwapInterval(display, 0)                          // never wait for the screen
+        eglSwapInterval(display, if (all) 1 else 0)          // never wait for the screen
         glBindFramebuffer(GL_FRAMEBUFFER, 0); draw(); EGLExt.eglPresentationTimeANDROID(display, w.egl, time); return eglSwapBuffers(display, w.egl).also { rest() }
     }
 
@@ -142,19 +147,22 @@ class Chip(deep: Boolean) : Closeable {
         uniform usampler2D raw;                              // each point is two sensor pixels side by side
         uniform vec2 from, span;                             // the first 2x2 cell used, and how many cells make a point
         uniform vec4 black, red, green, blue; uniform float white; uniform vec3 lift;
-        vec3 cell(ivec2 c) {
+        uniform sampler2D shade; uniform vec4 at;            // as Shade, or all 0 without one
+        vec3 cell(ivec2 c, vec4 up) {
             vec4 v = (vec4(texelFetch(raw, ivec2(c.x, c.y * 2), 0).rg, texelFetch(raw, ivec2(c.x, c.y * 2 + 1), 0).rg) - black) / (white - black);
+            if (at.z > 0.0) v = min(v * up, 1.0);
             return vec3(dot(v, red), dot(v, green), dot(v, blue));
         }
         void main() {
             vec2 a = from + floor(gl_FragCoord.xy) * span, b = a + span; ivec2 c0 = ivec2(floor(a)), c1 = ivec2(ceil(b)); vec3 sum = vec3(0.0);
-            for (int y = c0.y; y < c1.y; y++) for (int x = c0.x; x < c1.x; x++) { vec2 k = min(b, vec2(x + 1, y + 1)) - max(a, vec2(x, y)); sum += k.x * k.y * cell(ivec2(x, y)); }
+            vec4 up = texture(shade, (at.xy + at.zw * (a + b - 0.5) + 0.5) / vec2(textureSize(shade, 0)));       // changes too slowly to matter inside a point
+            for (int y = c0.y; y < c1.y; y++) for (int x = c0.x; x < c1.x; x++) { vec2 k = min(b, vec2(x + 1, y + 1)) - max(a, vec2(x, y)); sum += k.x * k.y * cell(ivec2(x, y), up); }
             sum /= span.x * span.y;
             // Phones that cut noise off at black leave deep shadows too bright by up to .4 of the noise.
             vec3 s = max(lift, vec3(1e-6)); sum -= 0.4 * lift * exp(-2.2 * max(sum / s - 0.4, 0.0));
             ink = vec4(code(sum), 1.0);
         }""") }
-    private var plate = 0; private var plateW = 0; private var plateH = 0; private var crate = 0; private var crateSize = 0
+    private var plate = 0; private var plateW = 0; private var plateH = 0; private var crate = 0; private var crateSize = 0; private val veil by lazy { glActiveTexture(GL_TEXTURE3); texture(GL_TEXTURE_2D, GL_LINEAR) }
     /** Takes black off a RAW frame, joins each 2x2 mosaic cell into one point, shrinks that to fit [to], and stores it on the log curve. Nothing else. */
     fun expose(data: ByteBuffer, stride: Int, w: Int, h: Int, s: Sight, to: Sheet) {
         check(stride % 4 == 0) { "Rows of $stride bytes" }
@@ -170,7 +178,8 @@ class Chip(deep: Boolean) : Closeable {
         val p = expose.use(); val k = span(w, h, to.w, to.h); val order = RawFrame.MOSAIC[s.cfa]
         p["raw"] = 0; p["span"] = floatArrayOf(k, k); p["from"] = floatArrayOf((w / 2 - to.w * k) / 2, (h / 2 - to.h * k) / 2); p["black"] = s.black; p["white"] = s.white
         listOf("red", "green", "blue").forEachIndexed { c, name -> p[name] = FloatArray(4) { if (order[it] == c) (if (c == 1) .5f else 1f) else 0f } }
-        p["lift"] = FloatArray(3) { if (s.black[order.indexOf(it)] > 0) 0f else sqrt(s.read) }; p.draw(to)
+        p["lift"] = FloatArray(3) { if (s.black[order.indexOf(it)] > 0) 0f else sqrt(s.read) }
+        bind(3, veil); s.shade?.let { glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, it.over, it.down, 0, GL_RGBA, GL_FLOAT, FloatBuffer.wrap(it.gains)) }; p["shade"] = 3; p["at"] = s.shade?.at ?: FloatArray(4); p.draw(to)
     }
 
     private val receive by lazy { Step("""
