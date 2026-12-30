@@ -72,7 +72,7 @@ func open(picture file: Data) -> PictureFrame? {
     return f
 }
 
-/// A RAW photo with its lens put right, ready to develop, or nil if it can't be read. Several files are a burst, merged into one. `flash` says that the flash lit it.
+/// A RAW photo ready to develop and how its lens bends, or nil if it can't be read. Several files are a burst, merged into one. `flash` says that the flash lit it.
 func open(raw files: [Data], flash: Bool = false) -> (Frame, Lens)? {
     guard var f = Dng.read(file: files[0]) else { return nil }; let lens = Lens(dng: files[0])
     if files.count > 1, let first = f as? RawFrame {
@@ -81,13 +81,17 @@ func open(raw files: [Data], flash: Bool = false) -> (Frame, Lens)? {
     }
     // A flash lights its subject like daylight, however dark the room is, so its white balance must not expect lamps.
     if flash, f.ev < 10, let s = CGImageSourceCreateWithData(files[0] as CFData, nil), let d = (CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any])?[kCGImagePropertyDNGDictionary] as? [CFString: Any] {
-        func matrix(_ key: CFString) -> [Float]? { (d[key] as? [Double]).flatMap { $0.count == 9 ? $0.map { Float($0) } : nil } }
-        if let one = matrix(kCGImagePropertyDNGColorMatrix1) {
-            let eye = Eye(light1: [3, 17, 24].contains(d[kCGImagePropertyDNGCalibrationIlluminant1] as? Int) ? 17 : 21, forward1: matrix(kCGImagePropertyDNGForwardMatrix1), forward2: matrix(kCGImagePropertyDNGForwardMatrix2), colour1: one, colour2: matrix(kCGImagePropertyDNGColorMatrix2)), was = f
+        func numbers(_ key: CFString, _ n: Int) -> [Float]? { (d[key] as? [Double]).flatMap { $0.count == n ? $0.map { Float($0) } : nil } }
+        let gain = numbers(kCGImagePropertyDNGAnalogBalance, 3) ?? [1, 1, 1]
+        func colour(_ key: CFString) -> [Float]? { numbers(key, 9).map { m in (0..<9).map { m[$0] * gain[$0 / 3] } } }
+        if let one = colour(kCGImagePropertyDNGColorMatrix1) {
+            let shot = numbers(kCGImagePropertyDNGAsShotNeutral, 3).flatMap { n in n.allSatisfy { $0 > 0 } ? n : nil }, was = f
+            let eye = Eye(light1: [3, 17, 24].contains(d[kCGImagePropertyDNGCalibrationIlluminant1] as? Int) ? 17 : 21, forward1: numbers(kCGImagePropertyDNGForwardMatrix1, 9), forward2: numbers(kCGImagePropertyDNGForwardMatrix2, 9), colour1: one, colour2: colour(kCGImagePropertyDNGColorMatrix2), shot: shot)
             if let r = f as? RawFrame { f = RawFrame.balanced(data: r.data, width: r.width, height: r.height, cfa: r.cfa, black: r.black, white: r.white, eye: eye, ev: 10, rotation: r.rotation) }
+            else if let r = f as? FullFrame { f = FullFrame.balanced(data: r.data, width: r.width, height: r.height, black: r.black, white: r.white, eye: eye, ev: 10, rotation: r.rotation) }
             f.exif = was.exif
         }
     }
     if flash { f.exif["Flash"] = "1" }
-    return (lens.even(f), lens)
+    return (f, lens)
 }

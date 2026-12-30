@@ -8,13 +8,13 @@ final class AppTests: XCTestCase {
     private let cam = TestScene.CAMS[1]
     private func part(_ p: UInt32, _ c: Int) -> Int { Int(p >> UInt32(16 - c * 8) & 255) }
 
-    func testRawFileFromTheTestCameraIsReadAndEvenedOut() throws {
-        let file = TestScene.dng(cam, light: 12, seed: 1), plain = try XCTUnwrap(Dng.read(file: file) as? RawFrame), (frame, lens) = try XCTUnwrap(open(raw: [file])), f = try XCTUnwrap(frame as? RawFrame)
+    func testRawFileFromTheTestCameraIsRead() throws {
+        let (frame, lens) = try XCTUnwrap(open(raw: [TestScene.dng(cam, light: 12, seed: 1)])), f = try XCTUnwrap(frame as? RawFrame)
         XCTAssertEqual([f.width, f.height, f.rotation, f.cfa], [4032, 3024, 90, 3]); XCTAssertEqual(f.black, [528, 528, 528, 528]); XCTAssertEqual(f.ev, 12, accuracy: 0.01)
-        XCTAssertEqual(lens.shade.count, 5); XCTAssertEqual(f.exif["FocalLengthIn35mmFilm"], "24")
-        // An iPhone's corners are almost four times too dark, and its lens notes say so.
-        func light(_ f: RawFrame, _ x: Int, _ y: Int) -> Float { var s: Float = 0; for j in 0..<40 { for i in 0..<40 { s += Float(f.data[(y + j) * f.width + x + i]) - 528 } }; return s }
-        XCTAssertEqual(light(f, 0, 0) / light(plain, 0, 0), 3.9, accuracy: 0.1); XCTAssertEqual(light(f, 2000, 1500) / light(plain, 2000, 1500), 1, accuracy: 0.01)
+        XCTAssertTrue(lens.warp.isEmpty); XCTAssertEqual(f.exif["FocalLengthIn35mmFilm"], "24")
+        // The file's corners are almost four times too dark, and its lens notes say so. Down the left edge there is only sky.
+        func light(_ y: Int) -> Float { var s: Float = 0; for j in 0..<40 { for i in 0..<40 { s += Float(f.data[(y + j) * f.width + 4 + i]) - 528 } }; return s / 1600 }
+        XCTAssertEqual(light(400) / light(1600), 1, accuracy: 0.08)
     }
 
     func testGreysStayGrey() throws {
@@ -39,19 +39,11 @@ final class AppTests: XCTestCase {
         let file = TestScene.dng(cam, light: 3, seed: 1, w: 1024, h: 768), (f, _) = try XCTUnwrap(open(raw: [file], flash: true)); XCTAssertEqual(f.ev, 10); XCTAssertEqual(f.exif["Flash"], "1")
     }
 
-    func testWhiteIsWhereTheSensorStops() {
-        func frame(_ top: UInt16) -> RawFrame {
-            var data = [UInt16](repeating: top, count: 640 * 480); for i in data.indices where i % 5 != 0 { data[i] = UInt16(600 + i % 900) }
-            return RawFrame(data: data, width: 640, height: 480, cfa: 0, black: [528, 528, 528, 528], white: 4095, gains: [2, 1, 2], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], ev: 10, rotation: 0)
-        }
-        XCTAssertEqual(Lens.full(frame(3567)), 3567); XCTAssertEqual(Lens.full(frame(4095)), 4095); XCTAssertEqual(Lens.full(frame(900)), 4095)
-    }
-
     func testVeryWideLensIsStraightened() throws {
         let lens = Lens(dng: TestScene.dng(TestScene.CAMS[0], light: 12, seed: 0, w: 1024, h: 768)); XCTAssertEqual(lens.warp.count, 15)
         let (x, y) = lens.bend(0.5, 0.5, 4, 3); XCTAssertEqual(x, 0.5, accuracy: 1e-4); XCTAssertEqual(y, 0.5, accuracy: 1e-4)
         XCTAssertEqual(lens.bend(1, 1, 4, 3).0, 0.5 + 0.5 / 1.12, accuracy: 1e-3)          // at the corner the file says 1 + 0.12
-        XCTAssertTrue(Lens(dng: Data([1, 2, 3])).warp.isEmpty); XCTAssertTrue(Lens(dng: Data(repeating: 0xff, count: 500)).shade.isEmpty)
+        XCTAssertTrue(Lens(dng: Data([1, 2, 3])).warp.isEmpty); XCTAssertTrue(Lens(dng: Data(repeating: 0xff, count: 500)).warp.isEmpty)
     }
 
     func testPhotosTurnUpright() {

@@ -1,12 +1,9 @@
 import Foundation
 
-/**
- What an iPhone writes next to its RAW about the lens, and leaves for the reader to do: how much darker the corners are (up to two stops), and
- how a very wide lens bends straight lines. These are opcodes 3, 1 and 14 in list 3 of a DNG file, which `Dng` skips.
- */
+/// How a very wide lens bends straight lines, which an iPhone writes next to its RAW and leaves for the reader to undo: opcodes 1 and 14 in list 3 of a DNG file. `Dng` does the rest of that list.
 struct Lens {
-    private(set) var shade: [Double] = [], warp: [Double] = []
-    private var inverse = false, dark = (0.5, 0.5), middle = (0.5, 0.5)
+    private(set) var warp: [Double] = []
+    private var inverse = false, middle = (0.5, 0.5)
 
     init(dng: Data) { dng.withUnsafeBytes { try? read($0) } }
 
@@ -36,40 +33,10 @@ struct Lens {
         let count = try int(at); at += 4
         for _ in 0..<min(count, 64) {
             let id = try int(at), p = at + 16; at = p + (try int(at + 12))
-            if id == 3 { let v = try doubles(p, 7); shade = Array(v[0..<5]); dark = (v[5], v[6]) }
             // ponytail: every colour bends like the first one. Use one set per colour if fringes show at the edges.
             if id == 1 { let n = try int(p), k = try doubles(p + 4, 4), c = try doubles(p + 4 + n * 48, 2); warp = [k[0], 0, k[1], 0, k[2], 0, k[3]]; middle = (c[0], c[1]) }
             if id == 14 { let n = try int(p), k = try doubles(p + 4, 15), c = try doubles(p + 4 + n * 152, 2); warp = k; middle = (c[0], c[1]); inverse = try int(p + 4 + n * 152 + 16) != 0 }
         }
-    }
-
-    /// `f` with its corners as bright as its middle, and white where the sensor really stopped counting.
-    func even(_ f: Frame) -> Frame {
-        guard let f = f as? RawFrame else { return f }      // a merged RAW is even already
-        let w = f.width, h = f.height, white = Self.full(f), k = shade.map { Float($0) }
-        if k.isEmpty && white == f.white { return f }
-        let cx = Float(dark.0) * Float(w), cy = Float(dark.1) * Float(h), far = hypot(max(cx, Float(w) - cx), max(cy, Float(h) - cy)); var data = f.data
-        if !k.isEmpty { data.withUnsafeMutableBufferPointer { d in let d = d.baseAddress!
-            strips(h, 32) { y0, y1 in for y in y0..<y1 { let dy = (Float(y) + 0.5 - cy) / far
-                for x in 0..<w { let dx = (Float(x) + 0.5 - cx) / far, r = dx * dx + dy * dy, black = f.black[y % 2 * 2 + x % 2]
-                    let gain = 1 + r * (k[0] + r * (k[1] + r * (k[2] + r * (k[3] + r * k[4])))), i = y * w + x
-                    d[i] = UInt16(min(max((Float(d[i]) - black) * gain + black + 0.5, 0), white))
-                }
-            } }
-        } }
-        let new = RawFrame(data: data, width: w, height: h, cfa: f.cfa, black: f.black, white: white, gains: f.gains, matrix: f.matrix, ev: f.ev, rotation: f.rotation)
-        new.exif = f.exif; new.seed = f.seed; return new
-    }
-
-    /**
-     The number an overexposed pixel really gets. iPhones promise 4095 but some stop near 3570, and bright skies would turn pink.
-     Overexposed pixels pile up on one number, with next to nothing above it.
-     */
-    static func full(_ f: RawFrame) -> Float {
-        var count = [Int](repeating: 0, count: 65536); for i in stride(from: 0, to: f.data.count, by: 7) { count[Int(f.data[i])] += 1 }
-        let from = Int(f.black[0] + (f.white - f.black[0]) * 0.75); guard from < Int(f.white) else { return f.white }
-        let top = (from...Int(f.white)).max { count[$0] < count[$1] }!, above = count[(top + 1)...].reduce(0, +)
-        return count[top] > f.data.count / 7 / 2000 && above < count[top] / 4 ? Float(top) : f.white
     }
 
     /// Where a point of the picture with straight lines, 0 to 1 from the top left of `w` x `h`, is on the sensor.

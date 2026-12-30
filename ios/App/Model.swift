@@ -147,7 +147,12 @@ struct Recipe { var film: Film, ev: Float = 0, grade = PLAIN, strength: Float = 
             DispatchQueue.main.async { [self] in
                 thumb = UIImage(cgImage: quick); show(first, lens, recipe); shown = quick; if c.files.count == 1 { develop(recipe, save: true); pending -= 1; return }
                 let mine = job; darkroom.async { [self] in
-                    let f = read(c.files)?.0 ?? first; DispatchQueue.main.async { [self] in if mine == job { show(f, lens, recipe); develop(recipe, save: true) } else { develop(recipe, of: f, lens, save: true) }; pending -= 1 }
+                    let f = read(c.files)?.0 ?? first; DispatchQueue.main.async { [self] in 
+                        if mine == job { show(f, lens, recipe); develop(recipe, save: true) } else {
+                            develop(recipe, of: f, lens, save: true); if shot === first { shot = f; develop(self.recipe, save: false) }        // already being edited: go on with the cleaner one
+                        }
+                        pending -= 1
+                    }
                 }
             }
         }
