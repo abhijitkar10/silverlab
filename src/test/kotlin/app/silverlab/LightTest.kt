@@ -67,4 +67,11 @@ class LightTest {
         assertEquals(9, n.all(Negative.FRAME).size); assertEquals(360L - 40, n.all(Negative.FRAME).last().time)
         assertEquals("Night 800T", Negative.list(folder).single()["film"]); n.delete(); assertEquals(0, Negative.list(folder).size); folder.deleteRecursively()
     }
+
+    @Test fun noticesACameraThatSlowsDown() {
+        // Three seconds at full speed, then every third frame, as measured on a Galaxy S26.
+        fun first(rate: Int, seconds: Int, real: (Double) -> Double): Double? { val p = Pace(rate); var t = 1.0; while (t < 1 + seconds) { if (p.slow((t * 1e9).toLong())) return t - 1; t += 1 / real(t - 1) }; return null }
+        val slow = first(24, 30) { if (it < 3) 24.0 else 14.0 }!!; assertTrue("$slow", slow in 6.0..10.0)
+        assertNull(first(24, 60) { 24.0 }); assertNull(first(12, 60) { 12.0 }); assertNull(first(24, 60) { if (it in 10.0..12.0) 10.0 else 24.0 })     // one hiccup is fine
+    }
 }

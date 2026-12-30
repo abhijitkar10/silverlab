@@ -113,6 +113,8 @@ class Developer(private val n: Negative) {
     }
 
     /** Encodes picture and sound and puts them together. */
+    /** Microseconds of silence that Android's AAC encoder puts before the sound: 2048 samples. Without this, sound is late by as much. */
+    private val LEAD = 2048 * 1_000_000L / Live.RATE
     private inner class Tape(file: FileDescriptor, private val sound: Negative.Reader, private val start: Long, fps: Int, bits: Int) : java.io.Closeable {
         private val muxer = MediaMuxer(file, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); private var rolling = false; private val early = ArrayList<Triple<MediaCodec, ByteBuffer, MediaCodec.BufferInfo>>(); private val tracks = HashMap<MediaCodec, Int>()
         private val video = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC); val surface: Surface
@@ -127,7 +129,7 @@ class Developer(private val n: Negative) {
         /** Encodes sound up to a little past [us], and stores whatever is ready. */
         fun catchUp(us: Long) {
             while (voice != null) {
-                val p = next ?: break; val at = p.time / 1000 + used / 4 * 1_000_000L / Live.RATE - start; if (at > us + 300_000) break
+                val p = next ?: break; val at = p.time / 1000 + used / 4 * 1_000_000L / Live.RATE - start - LEAD; if (at > us + 300_000) break
                 if (at < 0) { used = min(p.data.size.toLong(), used + (-at * Live.RATE / 1_000_000 + 1) * 4).toInt(); if (used >= p.data.size) { next = sound.next(); used = 0 }; continue }      // from before the first frame
                 val i = voice.dequeueInputBuffer(0); if (i < 0) { drain(voice, 1000); continue }
                 val b = voice.getInputBuffer(i)!!; val size = min(b.remaining() / 4 * 4, p.data.size - used); b.put(p.data, used, size); voice.queueInputBuffer(i, 0, size, at, 0); used += size; if (used >= p.data.size) { next = sound.next(); used = 0 }
@@ -197,7 +199,7 @@ class Darkroom : JobService() {
             val tries = (n["tries"]?.toInt() ?: 0) + 1; n.set("tries" to tries)                  // counted first, in case it takes the app down with it
             val lock = c.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "silverlab:darkroom").apply { setReferenceCounted(false) }
             val done = runCatching { check(tries <= 3) { "It failed three times" }; develop(c, n, lock) }.onFailure { Log.w("Silverlab", "Couldn't develop ${n.name}", it) }; if (lock.isHeld) lock.release()
-            if (done.isFailure && File(n.file.path).exists()) n.set("todo" to null, "tries" to null, "failed" to (done.exceptionOrNull()?.message ?: "It didn't work"))
+            if (done.isFailure && File(n.file.path).exists()) n.set("todo" to null, "tries" to null, "failed" to (done.exceptionOrNull()?.takeIf { it.javaClass == IllegalStateException::class.java }?.message?.ifBlank { null } ?: "Something went wrong"))      // only the reasons written for people
             busy = null; pause = null; if (done.getOrNull() == false) { n.set("tries" to null); if (stop) break }
             Handler(Looper.getMainLooper()).post { onDone?.invoke(n) }
         }; busy = null }

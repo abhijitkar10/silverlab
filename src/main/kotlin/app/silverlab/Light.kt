@@ -88,6 +88,19 @@ enum class Quality(val label: String, val height: Int, val bits: Int, val finish
     val rate get() = (bits + finished) / 8L + 200_000
 }
 
+/** Notices a camera that promises [rate] frames a second but can't hold it. Some phones manage RAW for a few seconds after opening, then slow down. */
+class Pace(private val rate: Int) {
+    private var from = 0L; private var frames = 0; private var late = 0
+    /** Takes each frame's time, in nanoseconds. True once two stretches of three seconds in a row were slow, and for each slow one after that. */
+    fun slow(time: Long): Boolean {
+        if (from == 0L) from = time else frames++
+        val long = (time - from) / 1e9; if (long < 3) return false
+        late = if (frames / long < .9 * rate) late + 1 else 0; from = time; frames = 0
+        return late >= 2
+    }
+    companion object { /** A rate that phones like that can hold. */ const val STEADY = 12 }
+}
+
 /** The phone's state while recording. [heat] is Android's thermal status and [soon] how close it will be to severe in ten seconds, where 1 is there. */
 class Strain(val free: Long, val battery: Int, val charging: Boolean, val heat: Int, val soon: Float) {
     private val flat get() = !charging && battery <= 5
