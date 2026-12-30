@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="selfie" android:shortcutShortLabel="@string/selfie">
+        <intent android:action="app.silverlab.SELFIE" android:targetPackage="app.silverlab" android:targetClass="app.silverlab.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="video" android:shortcutShortLabel="@string/video">
+        <intent android:action="app.silverlab.VIDEO" android:targetPackage="app.silverlab" android:targetClass="app.silverlab.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="photos" android:shortcutShortLabel="@string/photos">
+        <intent android:action="app.silverlab.PHOTOS" android:targetPackage="app.silverlab" android:targetClass="app.silverlab.MainActivity" />
+    </shortcut>
+</shortcuts>

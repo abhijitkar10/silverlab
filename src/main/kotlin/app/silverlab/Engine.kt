@@ -38,11 +38,11 @@ object Engine {
         /** Grain strength per layer, for crystals that each read 1 through the granularity aperture. */
         val rough = FloatArray(layers)
         internal val table: Array<FloatArray>               // per exposure: x, then grain strength of each crystal size
-        private val print: Array<FloatArray>
+        internal val print: Array<FloatArray>
 
         /** Scan to screen: colour mix, then brightness codes for light from 0 to 1. */
-        private val mix = film.digital?.mix ?: TO_SRGB
-        private val codes = film.digital?.let { d -> IntArray(1 shl 16) { (255 * density(0, log10((it + .5) / 65535 * d.clip / .18)) + .5).toInt().coerceIn(0, 255) } } ?: srgb
+        internal val mix = film.digital?.mix ?: TO_SRGB
+        internal val codes = film.digital?.let { d -> IntArray(1 shl 16) { (255 * density(0, log10((it + .5) / 65535 * d.clip / .18)) + .5).toInt().coerceIn(0, 255) } } ?: srgb
         private fun tone(v: Float) = codes[(v.coerceIn(0f, 1f) * 65535).toInt()]
 
         private fun developed(c: Int, j: Int, lx: Double) = film.curves[c].let { 1 / (1 + exp(-(lx - it[j * 3 + 1]) / it[j * 3 + 2])) }
@@ -188,6 +188,7 @@ object Engine {
         val r = ceil(sigma * 3).toInt(); val k = FloatArray(r + 1) { exp(-.5f * (it / sigma).pow(2)) }
         val total = k[0] + 2 * k.drop(1).sum(); for (i in k.indices) k[i] /= total
         val tmp = FloatArray(w * h); val out = FloatArray(w * h)
+        if (Native.ready) { strips(h, 32) { a, b -> Native.blur(src, tmp, w, h, k, true, a, b) }; strips(h, 32) { a, b -> Native.blur(tmp, out, w, h, k, false, a, b) }; return out }
         strips(h, 32) { a, b -> for (y in a until b) for (x in 0 until w) {
             var s = src[y * w + x] * k[0]
             for (i in 1..r) s += k[i] * (src[y * w + max(0, x - i)] + src[y * w + min(w - 1, x + i)])
@@ -295,19 +296,22 @@ object Engine {
         val tiles = grain(film, film.frameUm / max(w, h)).tiles
         val gw = bath.w; val gh = bath.h; val n = stock.layers; val hal = film.halation; val bal = film.balance; val mix = film.bw
         // Digital cameras ease off sharpening in the dark, where it would mostly sharpen noise.
-        val edge = if (film.digital != null && f is RawFrame) film.edge * (f.ev / 7).coerceIn(.2f, 1f) else film.edge
+        val edge = if (film.digital != null && f.raw) film.edge * (f.ev / 7).coerceIn(.2f, 1f) else film.edge
         val mask = Grain.N - 1; val calm = calm(f)
+        val maps = arrayOf(*glow, *spent.toTypedArray(), light, *(calm ?: arrayOfNulls(4))); val plates = arrayOf(*stock.table, *stock.print, *tiles)
+        val numbers = floatArrayOf(gain, edge, film.sat, *bal, *hal, *(mix ?: FloatArray(3)), *stock.mix)
         strips(h, 64) { y0, y1 ->
             val rgb = f.rows(y0, y1)
-            if (calm != null) settle(rgb, calm, w, h, y0, y1)
-            val maps = arrayOf(glow[0], glow[1], glow[2], *spent.toTypedArray(), light); val tables = stock.table
-            val line = Array(maps.size) { FloatArray(gw + 1) }
             // Each 64x64 block reads the crystal patches from its own random place, so nothing repeats.
             val at = IntArray((w / 64 + 1) * n * 3).also { a -> val r = java.util.SplittableRandom(seed * 1_000_003L + y0); for (i in a.indices) a[i] = r.nextInt() }
+            if (Native.ready) return@strips Native.film(rgb, out, w, h, y0, y1, n, if (f.raw) 4f else 1f, maps, plates, stock.codes, at, numbers)
+            if (calm != null) settle(rgb, calm, w, h, y0, y1)
+            val tables = stock.table
+            val line = Array(4 + n) { FloatArray(gw + 1) }
             val x = FloatArray(3); val noise = FloatArray(3); val e = FloatArray(3)
             for (y in y0 until y1) {
                 val gy = ((y + .5f) / Q - .5f).coerceIn(0f, gh - 1f); val v0 = gy.toInt(); val v1 = min(v0 + 1, gh - 1); val fy = gy - v0
-                for (i in maps.indices) { val s = maps[i] ?: continue; val l = line[i]
+                for (i in line.indices) { val s = maps[i] ?: continue; val l = line[i]
                     for (u in 0 until gw) l[u] = s[v0 * gw + u] * (1 - fy) + s[v1 * gw + u] * fy
                     l[gw] = l[gw - 1] }
                 for (px in 0 until w) {

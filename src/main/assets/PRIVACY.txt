@@ -1,0 +1,36 @@
+Silverlab privacy policy
+30 December 2026
+
+In short
+Silverlab doesn't collect or share any data. Your photos, videos and sound stay on your phone unless you share them yourself. There are no accounts, ads or tracking tools. On Android, the app doesn't have permission to use the internet, so it can't send anything.
+
+What the app uses, and why
+Camera: to show the viewfinder, take photos and record video.
+Microphone: to record sound with your videos, only while you are recording. If you say no, videos are silent. You can also turn sound off in Settings.
+Photos and videos: the app saves what you make to your phone's photo library. It opens other pictures only when you choose them or share them to Silverlab.
+Faces: the app checks how many faces are in view, to suggest films and poses, and whether a photo has people in it, to choose its light. This happens on your phone. It doesn't recognise who anyone is, and it doesn't save face data.
+Notifications: to show progress while a video is being developed. You can say no.
+
+What is saved on your phone
+Finished photos and videos. Photos include the phone's make and model, the date and time, camera settings such as shutter speed, and the film you used. Silverlab doesn't ask for your location or add it. When it develops a photo you already had, it leaves any location out of the new copy.
+RAW files, if you turn them on.
+Negatives. These are the undeveloped videos and their sound, kept in the app's own folder so that you can change a clip's look later.
+Your settings, and any LUT files you add.
+The app writes short technical messages, such as how long a clip took to develop, to the phone's own log. It doesn't send them anywhere.
+
+Deleting your data
+Delete photos and videos in Silverlab or in your gallery app. Delete negatives in Silverlab's Settings, one at a time or all at once, or have each one deleted once its clip is saved. Removing the app deletes its settings, negatives and LUT files. Finished photos and videos stay in your photo library until you delete them. We hold no data about you, so there is nothing for us to delete.
+
+Other companies
+If you use a photo backup service, such as Google Photos or iCloud, it may copy the photos and videos in your library. That is between you and that service.
+If you share a photo or video, the app you send it to handles it under its own policy.
+If you install Silverlab from an app store, the store may give us totals such as the number of installs, and crash reports from people who chose to share them. The store collects these, not the app.
+
+Children
+Silverlab isn't made for children, and it doesn't collect data from anyone.
+
+Changes
+If the app starts handling data differently, this text will change before that version is released.
+
+Questions
+Ask at https://github.com/abhijitkar10/silverlab/issues. Anyone can read what you write there.

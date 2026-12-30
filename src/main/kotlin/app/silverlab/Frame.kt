@@ -82,6 +82,29 @@ class PictureFrame(internal val pixels: IntArray, width: Int, height: Int) : Fra
     }
 }
 
+/** A RAW photo the phone merged from several shots, with all three colours at every pixel. The numbers mean the same as in [RawFrame]. */
+class FullFrame(private val data: ShortArray, width: Int, height: Int, private val black: FloatArray, private val white: Float, private val gains: FloatArray, private val matrix: FloatArray, ev: Float, rotation: Int) : Frame(width, height, ev, rotation) {
+    override val raw = true
+    override fun rows(y0: Int, y1: Int): FloatArray {
+        val m = matrix; val k = FloatArray(3) { gains[it] / (white - black[it]) }; val out = FloatArray((y1 - y0) * width * 3); var i = y0 * width * 3
+        for (o in out.indices step 3) {
+            val r = min(((data[i++].toInt() and 0xffff) - black[0]) * k[0], 1f); val g = min(((data[i++].toInt() and 0xffff) - black[1]) * k[1], 1f); val b = min(((data[i++].toInt() and 0xffff) - black[2]) * k[2], 1f)
+            for (c in 0..2) out[o + c] = max(0f, m[c * 3] * r + m[c * 3 + 1] * g + m[c * 3 + 2] * b)
+        }
+        return out
+    }
+    companion object {
+        /** A frame with our own white balance, as [RawFrame.balanced]. */
+        fun balanced(data: ShortArray, width: Int, height: Int, black: FloatArray, white: Float, eye: Eye, ev: Float, rotation: Int): FullFrame {
+            val bw = width / 48; val bh = height / 36; val grid = FloatArray(48 * 36 * 3); val skip = max(1, bw / 10)
+            for (i in 0 until 48 * 36) { var n = 0
+                for (y in 0 until bh step skip) for (x in 0 until bw step skip) { n++; val at = ((i / 48 * bh + y) * width + i % 48 * bw + x) * 3; for (c in 0..2) grid[i * 3 + c] += ((data[at + c].toInt() and 0xffff) - black[c]) / (white - black[c]) }
+                for (c in 0..2) grid[i * 3 + c] /= n }
+            val grey = White.estimate(grid, ev, eye); return FullFrame(data, width, height, black, white, RawFrame.gains(grey.toList()), eye.matrix(grey), ev, rotation)
+        }
+    }
+}
+
 /** One RAW sensor frame. [gains] white-balance it; [matrix] takes balanced camera RGB to linear Rec.2020. */
 class RawFrame(
     val data: ShortArray, width: Int, height: Int, val cfa: Int,
@@ -145,6 +168,7 @@ class RawFrame(
     /** Malvar-He-Cutler demosaic of a white-balanced strip. */
     override fun rows(y0: Int, y1: Int): FloatArray {
         val w = width; val h = height; val m = matrix; val out = FloatArray((y1 - y0) * w * 3)
+        if (Native.ready) { Native.rows(data, w, h, y0, y1, mosaic, under, black, FloatArray(4) { gains[mosaic[it]] / (white - black[it]) }, m, out); return out }
         val bw = w + 4; val b = FloatArray(bw * (y1 - y0 + 4))   // 2-pixel mirrored border
         for (y in y0 - 2 until y1 + 2) {
             val sy = if (y < 0) -y else if (y >= h) 2 * h - 2 - y else y

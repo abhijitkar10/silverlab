@@ -4,7 +4,7 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
 An Android camera that takes RAW photos and records video that look like film, an early 2000s digital camera or an old
-camcorder. Everything happens on the phone: no account, no internet, no ads.
+camcorder. Everything happens on the phone: no account, no internet, no ads ([privacy](src/main/assets/PRIVACY.txt)).
 
 ![One photo developed on the six films](docs/films.jpg)
 
@@ -18,13 +18,13 @@ Galaxy S26. The screens for browsing photos have only run on an Android emulator
 - Films video from the RAW sensor too, with sound. You can change a clip's look and brightness afterwards.
 - Makes its own colour, white balance, exposure and noise decisions, instead of using the phone's processing.
 - Suggests films for the light, and has a guide to which one suits which shot.
-- Develops a 12-megapixel photo in under a second on a Galaxy S26.
+- Develops a 12-megapixel photo in about a third of a second on a Galaxy S26.
 - **Auto edit** evens out the light, then picks a colour style that suits the photo. You can add your own LUTs too.
 - Merges 4 to 8 frames in dim light, leaving out anything that moved.
 - Suggests 87 poses for 14 kinds of scene, drawn as an outline over the viewfinder.
-- Has a flash for photos, a light for video, a timer and grid lines.
-- Shows everything you've shot in one place, to swipe through, edit, share or delete.
-- Develops photos you already have, including uncompressed RAW (DNG) files.
+- Has a flash for photos, a light for video, a timer and grid lines, and a button for each lens.
+- Shows everything you've shot in one place, to swipe through, edit, share or delete, one by one or several at once.
+- Develops photos you already have, including [RAW files from other phones](#raw-files-from-other-phones).
 
 ![The app: an edited photo, the edit styles side by side, and the guide](docs/app.jpg)
 
@@ -35,33 +35,53 @@ Galaxy S26. The screens for browsing photos have only run on an Android emulator
 3. Open Silverlab and allow the camera. It asks for the microphone, and to show developing progress as a notification, when
    you record. If you say no to the microphone, clips are silent.
 
-The phone's camera must share RAW photos with apps. Many recent phones do, and the app tells you if yours doesn't.
-Silverlab has only been tested on one phone, a Galaxy S26 (Exynos) with Android 17, so reports from any other phone are
-welcome in [Issues](https://github.com/abhijitkar10/silverlab/issues).
+Silverlab needs Android 11 or newer. It takes RAW photos where the phone's camera shares them with apps, lens by lens. Where it
+doesn't, Silverlab says so and starts from the phone's own picture instead. Films still work, but very bright and very dark places
+keep less detail.
+
+The camera has only been tested on one real phone, a Galaxy S26 (Exynos) with Android 17, and on Android emulators. Reports from
+any other phone are welcome in [Issues](https://github.com/abhijitkar10/silverlab/issues).
 
 ## Using it
 
-- Tap the picture to focus. Either volume key takes a photo.
+- Tap the picture to focus. Either volume key takes a photo. The buttons in its corner change lens.
+- Tap the exposure number to set it back to 0. Hold a film to read about it, or tap **All looks** for the guide.
 - Films marked "Suits this light" fit the brightness, any faces, and scenes that are mostly green or blue.
 - Tap the small picture to see your last shot, or **Photos** to see them all. Swipe to move between them.
-- **Edit** changes the film or exposure of a photo, and **Compare** shows it in every look. Your changes are saved as a new
+- **Edit** changes the film or exposure of a photo, and **Compare** shows it in every look. Tap **Save copy** to keep your changes as a new
   photo. **Delete** moves a photo or clip to the phone's bin.
 - **Poses**, in the corner of the viewfinder, shows outlines to copy: Instagram poses for men and for women, couples, friends, families,
   cafés, beaches and more. Pick one, line the person up with it, and swipe across the viewfinder for the next. **Flip** mirrors it. The
   outline isn't in your photo.
 - **Flash** can be off, automatic or on. The phone tries the flash first to set the exposure, so a flash photo takes two or
   three seconds. It lights things close to you, and does little in sunshine.
-- **Settings** has grid lines, and saves a RAW file with each photo if you want one.
+- Under **Photos**, hold one to select several and share or delete them together. Drag the handle at the side to jump to a month.
+- **Settings** has grid lines, a brighter screen for sunny days, a shutter sound, and saves a RAW file with each photo if you want one.
 - **Very wide lens**, in Settings, keeps people near the edges of a 0.6x picture from looking stretched. It curves straight lines
   there a little, so switch it to **Straight lines** for buildings. RAW files aren't changed.
-- **Open other**, under Photos, or Share from another app, develops a photo that Silverlab didn't take. RAW files from this
-  app work best. Compressed RAW files, such as Expert RAW's, open as their preview picture.
+- **Open other**, under Photos, or Share from another app, develops a photo that Silverlab didn't take.
 
 **Video:** choose a look, tap **Video**, then the red button. While recording you can still change lens, change the exposure
 and tap to focus. When you stop, the clip is developed in the background. It then appears in your gallery and under
 **Photos**, where you can play it, share it, or tap **Change look** to develop it again with another film or brightness.
 
 Photos and videos are saved in `Pictures/Silverlab`.
+
+## RAW files from other phones
+
+Silverlab opens DNG files, which is how phones save RAW: from the sensor, or merged from several shots as Expert RAW and Apple ProRAW
+do; uncompressed, or packed as lossless JPEG or JPEG XL. Files over 16 megapixels are averaged down.
+
+It was tried on 38 files from 33 phones by Apple, Google, Samsung, Huawei, Xiaomi, OnePlus, realme, Motorola, Fairphone and Microsoft. One
+of those files was damaged. The first try got the colours of 13 wrong, mostly because some phones describe their own colours wrongly.
+Those causes are fixed, but it still can't read:
+
+- lossy JPEG DNGs, such as the ones Lightroom makes to save space
+- RAW from black and white sensors
+- high dynamic range files saved as floating-point numbers
+- Adobe's own JPEG XL files
+
+Those open as the preview picture inside them, and Silverlab says so. A Huawei P10 Plus and a Fairphone 3 come out slightly tinted.
 
 ## Video: storage, heat and battery
 
@@ -203,10 +223,12 @@ the RAW picture. Exposure looks at the RAW brightness, protects highlights, and 
 RAW isn't completely untouched, and an app can't change these:
 
 - The sensor joins its small pixels into 12-megapixel RAW frames before any app sees them.
-- On the Galaxy S26, the dark corners of the lens are already corrected in the RAW data. Silverlab assumes other phones do the same.
+- On the Galaxy S26, the dark corners of the lens are already corrected in the RAW data. If a phone says it hasn't done that, Silverlab
+  brightens them with the lens map the phone provides.
 - The phone's autofocus and stabiliser move the lens.
 - The numbers that turn sensor colours into real colours are the ones the maker stores in the phone. Silverlab builds its
-  own colours on top of them.
+  own colours on top of them. On other phones, if those numbers lead to a white balance far from the phone's own, Silverlab
+  uses the phone's.
 
 Choosing **The phone** in Settings uses the maker's full processing instead. The app says so if a lens can't stream RAW fast
 enough and it has to do this by itself.
@@ -231,11 +253,12 @@ Expect close relatives, not copies.
 
 ## Build and modify
 
-You need JDK 21 and the Android SDK (platform 36). With a phone connected:
+You need JDK 21 and the Android SDK (platform 36). The first build also fetches the Android NDK, CMake and libjxl, and takes a few
+minutes longer. With a phone connected:
 
     ./gradlew testDebugUnitTest installRelease
 
-Use the release build, because it develops about three times faster than debug. It is signed with your computer's debug key.
+The release build is signed with your computer's debug key.
 If you share your own version, use your own key and change `applicationId` in `build.gradle.kts`.
 
 | File | What's in it |
@@ -243,13 +266,14 @@ If you share your own version, use your own key and change `applicationId` in `b
 | `Films.kt` | Every film, digicam and camcorder, and the guide. **Start here to change a look.** |
 | `Grade.kt` | Auto edit: the styles, the ranking and reading LUT files |
 | `Engine.kt` | The simulation that develops photos. Plain Kotlin, so it runs and tests without a phone |
+| `engine.cpp`, `Native.kt` | The same loops over every pixel in C++, which phones use because it's about twice as fast. Change both together |
 | `Look.kt` | A faster version of the same looks for the graphics chip, shared by the viewfinder and video |
 | `Chip.kt` | Runs RAW frames and looks on the graphics chip |
 | `Live.kt` | The viewfinder, and recording negatives with sound |
 | `Negative.kt`, `Darkroom.kt` | The negative file, and developing it into a finished clip |
 | `Light.kt` | White balance, exposure, video sizes, and when to warn or stop |
 | `Merge.kt` | Lines up and merges dim-light bursts |
-| `Dng.kt`, `Frame.kt` | Reading RAW files and sensor data |
+| `Dng.kt`, `Ljpeg.kt`, `jxl.cpp`, `Frame.kt` | Reading RAW files and sensor data |
 | `Camera.kt`, `MainActivity.kt` | The camera and the screens |
 
 To add a film, copy one in `Films.kt`, change its numbers, then add it to `FILMS` and give it a row in `SHOTS`. The
@@ -283,6 +307,9 @@ The example photos, and the ones the digicams were fitted to, are public domain 
 
 Five of the edit styles started from [Remotion's LUT recipes](https://github.com/remotion-dev/remotion/tree/main/packages/luts)
 by Jonny Burger, also MIT ([notice](src/main/assets/NOTICE.txt)).
+
+JPEG XL files are read by [libjxl](https://github.com/libjxl/libjxl), under the BSD licence. All notices are in
+[NOTICE.txt](src/main/assets/NOTICE.txt), and in the app under Settings.
 
 The camcorders were measured from CC0 recordings on the Internet Archive:
 [out_20190702](https://archive.org/details/out_20190702) and

@@ -24,12 +24,12 @@ import kotlin.math.*
 /** Brightness and white balance for a whole clip, worked out from its small pictures all at once, so both glide instead of hunting. */
 class Print(moments: List<Moment>, eyes: List<Eye?>, film: Film) {
     /** A small picture taken while recording: when, how much light it gathered, how bright the scene was, and which lens. */
-    class Moment(val time: Long, val light: Float, val ev: Float, val eye: Int, val grid: FloatArray)
+    class Moment(val time: Long, val light: Float, val ev: Float, val eye: Int, val grid: FloatArray, val grey: FloatArray? = null)
     private val times = LongArray(moments.size) { moments[it].time }; private val lens = IntArray(moments.size) { moments[it].eye }
     private val red: FloatArray; private val blue: FloatArray; private val gain: FloatArray
 
     init {
-        val n = moments.map { m -> eyes[m.eye]?.let { White.estimate(m.grid, m.ev, it) } ?: floatArrayOf(1f, 1f, 1f) }
+        val n = moments.map { m -> eyes[m.eye]?.let { White.estimate(m.grid, m.ev, it.with(m.grey)) } ?: floatArrayOf(1f, 1f, 1f) }
         fun even(v: FloatArray, seconds: Float): FloatArray = FloatArray(v.size) { i -> var sum = 0f; var all = 0f; val reach = (seconds * 3e9).toLong()
             for (d in intArrayOf(-1, 1)) { var j = if (d < 0) i else i + 1; while (j in v.indices && abs(times[j] - times[i]) < reach && lens[j] == lens[i]) { val w = exp(-((times[j] - times[i]) / 1e9f / seconds).pow(2) / 2); sum += w * v[j]; all += w; j += d } }
             sum / all }
@@ -56,9 +56,9 @@ class Print(moments: List<Moment>, eyes: List<Eye?>, film: Film) {
 class Developer(private val n: Negative) {
     private val w = n["width"]!!.toInt(); private val h = n["height"]!!.toInt(); private val rotation = n["rotation"]!!.toInt(); private val ease = Look.ease(n["ease"]?.toInt() ?: 0)
     private val eyes = generateSequence(0) { it + 1 }.map { n["eye$it"] }.takeWhile { it != null }.map { if (it!!.isEmpty()) null else Eye.of(it) }.toList()
-    private class Lit(val light: Float, val ev: Float, val shot: Float, val read: Float, val eye: Int)
-    private val lights = TreeMapOf(n.all(Negative.LIGHT).map { p -> val b = ByteBuffer.wrap(p.data); p.time / 1000 to Lit(b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat().toInt()) })
-    private val moments = n.all(Negative.GRID).mapNotNull { p -> lights.near(p.time / 1000)?.let { Print.Moment(p.time, it.light, it.ev, it.eye, Curve.read(ByteBuffer.wrap(p.data))) } }
+    private class Lit(val light: Float, val ev: Float, val shot: Float, val read: Float, val eye: Int, val grey: FloatArray?)
+    private val lights = TreeMapOf(n.all(Negative.LIGHT).map { p -> val b = ByteBuffer.wrap(p.data); p.time / 1000 to Lit(b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat(), b.getFloat().toInt(), if (b.remaining() < 12) null else FloatArray(3) { b.getFloat() }) })
+    private val moments = n.all(Negative.GRID).mapNotNull { p -> lights.near(p.time / 1000)?.let { Print.Moment(p.time, it.light, it.ev, it.eye, Curve.read(ByteBuffer.wrap(p.data)), it.grey) } }
     val seconds get() = (lights.last - lights.first) / 1e6
     /** How much of it [clip] has turned into film. Less than [seconds] if a crash lost the end. */
     var made = 0.0; private set
@@ -91,7 +91,7 @@ class Developer(private val n: Negative) {
         n.Reader(Negative.KEY, Negative.FRAME).use { r -> while (true) { val p = r.next() ?: break; if (need.size < 2) need += p else if (p.time > aim) break else if (p.kind == Negative.KEY) need[1] = p } }
         val neg = c.sheet(w, h); val view = c.sheet(outW, outH); val done = c.sheet(outW, outH, deep = false); val print = Print(moments, eyes, film)
         play(c, need::removeFirstOrNull) { us, up -> if (us < lights.first) { c.check(up, neg); return@play true }; val l = lights.near(us)!!; val (white, gain) = print.at(us * 1000)
-            c.receive(up, false, neg); c.scene(neg, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, ease, view); c.look(view, Look.recipe(film), gain / l.light * 2f.pow(ev), Look.along(0), 0f, done); true }
+            c.receive(up, 0f, neg); c.scene(neg, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, ease, view); c.look(view, Look.recipe(film), gain / l.light * 2f.pow(ev), Look.along(0), 0f, done); true }
         Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(c.pixels(done)) }
     }
 
@@ -102,10 +102,10 @@ class Developer(private val n: Negative) {
         val neg = c.sheet(w, h); var calm = c.sheet(w, h); var spare = c.sheet(w, h); val view = c.sheet(outW, outH); var before: Lit? = null; var whole = true
         tape.use { val window = c.window(tape.surface, outW, outH)
             n.Reader(Negative.KEY, Negative.FRAME).use { r -> play(c, r::next) { us, up -> if (us < start) { c.check(up, neg); return@play true }
-                val l = lights.near(us)!!; val (white, gain) = print.at(us * 1000); c.receive(up, false, neg)
+                val l = lights.near(us)!!; val (white, gain) = print.at(us * 1000); c.receive(up, 0f, neg)
                 c.settle(neg, if (before?.eye == l.eye) calm else neg, if (before?.eye == l.eye) l.light / before!!.light else 1f, l.shot, l.read, spare); calm = spare.also { spare = calm }; before = l
                 c.scene(calm, Look.place(rotation), RawFrame.gains(white.toList()), eyes[l.eye]?.matrix(white) ?: Live.PHONE, ease, view)
-                check(c.show(window, (us - start) * 1000) { c.look(view, recipe, gain / l.light * 2f.pow(ev), Look.along(0), (us - start) / 1e6f) }) { "The video encoder stopped" }
+                check(c.show(window, (us - start) * 1000, all = true) { c.look(view, recipe, gain / l.light * 2f.pow(ev), Look.along(0), (us - start) / 1e6f) }) { "The video encoder stopped" }
                 tape.catchUp(us - start); made = (us - start) / 1e6; whole = step((us - start).toFloat() / long); whole
             } }
             if (whole) tape.finish((made * 1e6).toLong()); c.drop(window) }
