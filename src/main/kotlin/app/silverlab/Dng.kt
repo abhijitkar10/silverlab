@@ -7,10 +7,11 @@ import kotlin.math.*
 
 /**
  * Reads RAW photos (DNG files) from any phone: what the sensor saw, or the merged RAW that phones make from several shots; uncompressed or
- * in lossless JPEG or JPEG XL. Files over about 12 megapixels are averaged down to that, which keeps their light and saves the memory.
+ * in lossless JPEG or JPEG XL. Big files are averaged down to 16 megapixels or less, which keeps their light and saves the memory.
  */
 object Dng {
-    private const val LONG = 4300
+    /** The longest edge to keep: enough for 16 megapixels, or 12 on phones that give apps less memory. */
+    private val LONG = if (Runtime.getRuntime().maxMemory() > 400_000_000) 4700 else 4300
     private val SIZE = intArrayOf(0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8)
     private class Tag(val type: Int, val count: Int, val at: Int)
 
@@ -21,7 +22,7 @@ object Dng {
         fun u32(at: Int) = (b.getInt(at).toLong() and 0xffffffffL).toDouble()
         if (b.get(0) != b.get(1) || u16(2) != 42) return null
         fun folder(at: Int) = (0 until u16(at)).associate { val p = at + 2 + it * 12; val type = u16(p + 2).let { t -> if (t == 13) 4 else t.coerceAtMost(12) }; val n = b.getInt(p + 4)
-            u16(p) to Tag(type, n, if (SIZE[type].toLong() * n <= 4) p + 8 else b.getInt(p + 8)) }
+            u16(p) to Tag(type, n, if (SIZE[type].toLong() * n <= 4) p + 8 else b.getInt(p + 8)) }.filterValues { it.count != 0 }      // iPhones write some tags with nothing in them
         fun Tag.value(i: Int = 0): Double { val p = at + i * SIZE[type]; return when (type) {
             3 -> u16(p).toDouble(); 4 -> u32(p); 9 -> b.getInt(p).toDouble()
             5 -> u32(p) / u32(p + 4); 10 -> b.getInt(p).toDouble() / b.getInt(p + 4); 11 -> b.getFloat(p).toDouble(); 12 -> b.getDouble(p); 8 -> b.getShort(p).toDouble()
@@ -34,7 +35,7 @@ object Dng {
         val raw = (listOf(root) + (root[330]?.let { t -> (0 until t.count.coerceAtMost(8)).map { folder(t.value(it).toInt()) } } ?: emptyList()))
             .filter { it.int(262) in CFA..LINEAR && it.int(254) and 1 == 0 }.maxByOrNull { it.int(256).toLong() * it.int(257) } ?: return null
         val w = raw.int(256); val h = raw.int(257); val full = raw.int(262) == LINEAR; val n = raw.int(277, 1); val bits = raw.int(258, 16); val packing = raw.int(259, 1)
-        if (w !in 64..20000 || h !in 64..20000 || raw.int(262) != CFA && !full || n != (if (full) 3 else 1) || bits !in 8..16 || packing != 1 && packing != 7 && packing != 52546 || raw.int(339, 1) == 3 || raw.int(284, 1) != 1) return null
+        if (w !in 64..20000 || h !in 64..20000 || raw.int(262) != CFA && !full || n != (if (full) 3 else 1) || bits !in 8..16 || packing != 1 && packing != 7 && packing != 52546 || raw.int(339, 1) == 3 || raw.int(284, 1) != 1 || raw.int(50975, 1) != 1 || raw.int(52547, 1) != 1) return null      // the last two are shuffled rows and columns
         val cells = if (full) null else raw[33422] ?: return null; val cfa = if (cells == null) 0 else RawFrame.MOSAIC.indexOfFirst { m -> cells.count == 4 && m.indices.all { m[it] == cells.value(it).toInt() } }
         if (cfa < 0 || 50721 !in root) return null
 
@@ -70,14 +71,14 @@ object Dng {
 
         val white = limit * scale; val grid = raw[50713]?.floats(2) ?: if (raw[50714]?.count == 4) floatArrayOf(2f, 2f) else floatArrayOf(1f, 1f); val gr = grid[0].toInt().coerceIn(1, 8); val gc = grid[1].toInt().coerceIn(1, 8); val dark = raw[50714]?.floats(gr * gc * n) ?: FloatArray(gr * gc * n)
         val black = if (full) FloatArray(3) { c -> (0 until gr * gc).map { dark[it * 3 + c] }.average().toFloat() * scale } else FloatArray(4) { dark[it / 2 % gr * gc + it % 2 % gc] * scale }
-        raw[51009]?.let { t -> shade(b.duplicate().position(t.at).limit(t.at + t.count) as ByteBuffer, data, outW, outH, n, black, white, floatArrayOf((left - seen[1]) / (seen[3] - seen[1]), (top - seen[0]) / (seen[2] - seen[0]), k / (seen[3] - seen[1]), k / (seen[2] - seen[0]))) }
+        for (id in intArrayOf(51009, 51022)) raw[id]?.let { t -> shade(b.duplicate().position(t.at).limit(t.at + t.count) as ByteBuffer, id == 51009, data, outW, outH, n, black, white, floatArrayOf((left - seen[1]) / (seen[3] - seen[1]), (top - seen[0]) / (seen[2] - seen[0]), k / (seen[3] - seen[1]), k / (seen[2] - seen[0]))) }
 
         val extra = root[34665]?.let { folder(it.value().toInt()) } ?: emptyMap(); fun find(id: Int) = extra[id] ?: root[id] ?: raw[id]
         fun number(id: Int) = find(id)?.value()?.takeIf { it > 0 && it.isFinite() }
         val seconds = number(33434); val aperture = number(33437); val iso = number(34855)
         // Each camera's own small differences from its model's matrix.
-        fun colour(id: Int, own: Int) = root[id]?.floats(9)?.let { m -> val by = root[own]?.floats(9) ?: return@let m; val gain = root[50727]?.floats(3); RawFrame.times(by, m).also { for (i in it.indices) it[i] *= gain?.get(i / 3) ?: 1f } }
-        val eye = Eye(if (root.int(50778, 21) in LAMPS) 17 else 21, root[50964]?.floats(9), root[50965]?.floats(9), colour(50721, 50723)!!, colour(50722, 50724))
+        fun colour(id: Int, own: Int) = root[id]?.floats(9)?.let { m -> val gain = root[50727]?.floats(3); (root[own]?.floats(9)?.let { RawFrame.times(it, m) } ?: m).also { for (i in it.indices) it[i] *= gain?.get(i / 3) ?: 1f } }
+        val eye = Eye(if (root.int(50778, 21) in LAMPS) 17 else 21, root[50964]?.floats(9), root[50965]?.floats(9), colour(50721, 50723)!!, colour(50722, 50724), root[50728]?.floats(3)?.takeIf { s -> s.all { it > 0 && it.isFinite() } })
         val ev = if (seconds != null && aperture != null && iso != null) brightness(aperture, seconds, iso) else 8f; val turn = when (root.int(274)) { 3 -> 180; 6 -> 90; 8 -> 270; else -> 0 }
         val f = if (full) FullFrame.balanced(data, outW, outH, black, white, eye, ev, turn) else RawFrame.balanced(data, outW, outH, cfa, black, white, eye, ev, turn)
         f.exif = buildMap {
@@ -93,15 +94,21 @@ object Dng {
     private val LAMPS = setOf(3, 17, 24)
 
     /**
-     * Evens out the darker corners every lens has, by the maps many phones keep in the file (DNG opcode 9, GainMap). [place] is where our first
-     * pixel sits in the picture the maps cover, across and down, and how far apart our pixels are there.
-     * ponytail: other opcodes are left out, such as the one that straightens a lens's 1 or 2% of bend.
+     * Evens out the darker corners every lens has, by the maps many phones keep in the file (DNG opcode 9, GainMap; only for the sensor's own
+     * values, so if [mosaic]) or the curve that iPhones do (opcode 3, FixVignetteRadial). [place] is where our first pixel sits in the picture
+     * they cover, across and down, and how far apart our pixels are there.
+     * ponytail: other opcodes are left out, such as the one that straightens a lens's 1 or 2% of bend. Two would change the colours, so those files are refused.
      */
-    private fun shade(o: ByteBuffer, data: ShortArray, w: Int, h: Int, n: Int, black: FloatArray, white: Float, place: FloatArray) {
+    private fun shade(o: ByteBuffer, mosaic: Boolean, data: ShortArray, w: Int, h: Int, n: Int, black: FloatArray, white: Float, place: FloatArray) {
         o.order(ByteOrder.BIG_ENDIAN)
+        fun lift(x: Int, y: Int, c: Int, g: Float) { val at = (y * w + x) * n + c; val dark = if (n == 1) black[y % 2 * 2 + x % 2] else black[c]; data[at] = (((data[at].toInt() and 0xffff) - dark) * g + dark + .5f).coerceIn(0f, white).toInt().toShort() }
         repeat(o.getInt().coerceIn(0, 64)) {
-            val id = o.getInt(); o.getInt(); o.getInt(); val size = o.getInt(); val next = o.position() + size
-            if (id == 9) {
+            val id = o.getInt(); o.getInt(); o.getInt(); val size = o.getInt(); val next = o.position() + size; require(id != 7 && id != 8) { "Values stored on a curve, as Adobe does" }
+            if (id == 3) {
+                val k = FloatArray(5) { o.getDouble().toFloat() }; val cx = o.getDouble().toFloat(); val cy = o.getDouble().toFloat(); val wide = place[3] / place[2]; val far = hypot(max(cx, 1 - cx) * wide, max(cy, 1 - cy))
+                strips(h, 32) { y0, y1 -> for (y in y0 until y1) { val v = (place[1] + (y + .5f) * place[3] - cy) / far
+                    for (x in 0 until w) { val u = (place[0] + (x + .5f) * place[2] - cx) * wide / far; val r = u * u + v * v; val g = 1 + r * (k[0] + r * (k[1] + r * (k[2] + r * (k[3] + r * k[4])))); for (c in 0 until n) lift(x, y, c, g) } } }
+            } else if (id == 9 && mosaic) {
                 val top = o.getInt(); val left = o.getInt(); o.getInt(); o.getInt(); val plane = o.getInt(); val planes = o.getInt(); val down = o.getInt(); val over = o.getInt(); val mv = o.getInt(); val mh = o.getInt()
                 val sv = o.getDouble(); val sh = o.getDouble(); val ov = o.getDouble(); val oh = o.getDouble(); val mp = o.getInt(); require(mv in 1..1000 && mh in 1..1000 && mp in 1..4 && down in 1..2 && over in 1..2)
                 val map = FloatArray(mv * mh * mp) { o.getFloat() }
@@ -112,7 +119,7 @@ object Dng {
                         for (i in 0 until mh) line[i] = map[(a * mh + i) * mp + p] * (1 - v + a) + map[(b * mh + i) * mp + p] * (v - a)
                         for (x in (if (over == 1) 0 else left % 2) until w step over) {
                             val u = near((place[0] + (x + .5) * place[2] - oh) / sh, mh); val l = u.toInt(); val g = line[l] + (line[min(l + 1, mh - 1)] - line[l]) * (u - l)
-                            val at = (y * w + x) * n + c; val dark = if (n == 1) black[y % 2 * 2 + x % 2] else black[c]; data[at] = (((data[at].toInt() and 0xffff) - dark) * g + dark + .5f).coerceIn(0f, white).toInt().toShort()
+                            lift(x, y, c, g)
                         }
                     }
                 }

@@ -1,4 +1,7 @@
 <resources>
+    <string name="selfie">Selfie</string>
+    <string name="video">Video</string>
+    <string name="photos">Photos</string>
     <color name="bg">#1C1C1E</color>
     <style name="App" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>

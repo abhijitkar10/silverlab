@@ -4,9 +4,10 @@ import kotlin.math.*
 
 /**
  * How one camera sees colour, as measured by its maker: matrices from XYZ to the camera's RGB ([colour1], [colour2]) and from
- * balanced RGB back ([forward1], [forward2]), under two lamps. [light1] is the Exif code of the first.
+ * balanced RGB back ([forward1], [forward2]), under two lamps. [light1] is the Exif code of the first. [shot] is what the phone took for grey
+ * in this one picture, if known: only a check on ours.
  */
-class Eye(val light1: Int, val forward1: FloatArray?, val forward2: FloatArray?, val colour1: FloatArray, val colour2: FloatArray?) {
+class Eye(val light1: Int, val forward1: FloatArray?, val forward2: FloatArray?, val colour1: FloatArray, val colour2: FloatArray?, val shot: FloatArray? = null) {
     /** From RGB balanced for [neutral], which is what grey looks like to the camera, to linear Rec.2020. */
     fun matrix(neutral: FloatArray) = RawFrame.colour(neutral.toList(), light1, forward1, forward2, colour1, colour2)
 
@@ -51,7 +52,9 @@ object White {
         // Then lean towards the greyest patches, as real lamps are often a little green or pink.
         var sr = 0f; var sb = 0f; var sw = .05f * all
         for (i in 0 until n) if (w[i] > 0) { val k = near(i, at[0], at[1], .1f); sr += k * (r[i] - at[0]); sb += k * (b[i] - at[1]); sw += k }
-        return floatArrayOf(exp(at[0] + sr / sw), 1f, exp(at[1] + sb / sw))
+        val ours = floatArrayOf(exp(at[0] + sr / sw), 1f, exp(at[1] + sb / sw)); val shot = eye.shot ?: return ours
+        // Some phones describe their own colours wrongly, and then ours is far off: usually under .33 from the phone's, but over .5 on those.
+        return if (hypot(ln(ours[0] * shot[1] / shot[0]), ln(ours[2] * shot[1] / shot[2])) > .45f) FloatArray(3) { shot[it] / shot[1] } else ours
     }
 }
 
