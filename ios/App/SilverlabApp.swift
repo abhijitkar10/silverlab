@@ -16,6 +16,8 @@ import SwiftUI
                         case .settings: SettingsPage(m: m)
                         case .guide: GuidePage(m: m)
                         case .poses: PosesPage(m: m)
+                        case .privacy: TextPage(m: m, file: "PRIVACY")
+                        case .licences: TextPage(m: m, file: "NOTICE")
                         }
                     }.accessibilityHidden(page != m.pages.last)
                 }

@@ -20,7 +20,7 @@ final class Desk {
 struct Recipe { var film: Film, ev: Float = 0, grade = PLAIN, strength: Float = 1 }
 
 @MainActor final class Model: ObservableObject {
-    enum Page { case review, compare, settings, guide, poses }
+    enum Page { case review, compare, settings, guide, poses, privacy, licences }
     @Published var pages: [Page] = [] { didSet { rest() } }
     @AppStorage("film") private var filmName = PORTRAIT.name
     @AppStorage("raw") var saveRaw = false
