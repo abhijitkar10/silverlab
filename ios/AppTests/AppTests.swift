@@ -17,11 +17,14 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(light(400) / light(1600), 1, accuracy: 0.08)
     }
 
+    /// In daylight, and under lamps, which film looks on its own turn a little warm.
     func testGreysStayGrey() throws {
-        let (f, _) = try XCTUnwrap(open(raw: [TestScene.dng(cam, light: 12, seed: 1)])), px = Engine.proof(f: f, film: PORTRAIT, gain: Engine.meter(f: f, film: PORTRAIT)), w = f.width / Q
-        // The fourth grey square, upright at 0.96, 0.38 of a picture 3 wide and 4 tall.
-        let up = pixels(upright(px, w, f.height / Q, turn: 90), f.height / Q, w), at = up[Int((4 - 0.38) / 4 * Double(w)) * (f.height / Q) + Int(0.96 / 3 * Double(f.height / Q))]
-        XCTAssertLessThan((0..<3).map { part(at, $0) }.max()! - (0..<3).map { part(at, $0) }.min()!, 26, "\((0..<3).map { part(at, $0) })")
+        for (light, off) in [(Float(12), 26), (3, 60)] {
+            let (f, _) = try XCTUnwrap(open(raw: [TestScene.dng(cam, light: light, seed: 1)])), px = Engine.proof(f: f, film: PORTRAIT, gain: Engine.meter(f: f, film: PORTRAIT)), w = f.width / Q, h = f.height / Q
+            // The fourth grey square, upright at 0.96, 0.38 of a picture 3 wide and 4 tall.
+            let at = pixels(upright(px, w, h, turn: 90), h, w)[Int(3.62 / 4 * Double(w)) * h + Int(0.96 / 3 * Double(h))], c = (0..<3).map { part(at, $0) }
+            XCTAssertLessThan(c.max()! - c.min()!, off, "\(c) at EV \(light)")
+        }
     }
 
     func testBurstIsCleanerThanOnePhoto() throws {
@@ -58,9 +61,9 @@ final class AppTests: XCTestCase {
     }
 
     func testSavedPhotosRememberTheirFilm() throws {
-        let exif = ["Make": "Apple", "Model": "iPhone", "DateTimeOriginal": "2026:01:02 03:04:05", "ExposureTime": "0.01", "FNumber": "1.6", "ISOSpeedRatings": "100", "FocalLength": "5960/1000", "FocalLengthIn35mmFilm": "26"]
+        let exif = ["Make": "Apple", "Model": "iPhone", "DateTimeOriginal": "2026:01:02 03:04:05", "ExposureTime": "0.01", "FNumber": "1.6", "ISOSpeedRatings": "100", "FocalLength": "5960/1000", "FocalLengthIn35mmFilm": "26", "Flash": "1"]
         let file = try XCTUnwrap(jpeg(picture([UInt32](repeating: 0xff336699, count: 200 * 100), 200, 100), exif: exif, about: "Portrait 400, +0.3 EV")), f = try XCTUnwrap(open(picture: file))
-        XCTAssertEqual(f.about, "Portrait 400, +0.3 EV"); XCTAssertEqual([f.width, f.height], [200, 100]); XCTAssertEqual(f.exif["DateTimeOriginal"], exif["DateTimeOriginal"]); XCTAssertEqual(f.exif["ISOSpeedRatings"], "100"); XCTAssertEqual(Double(f.exif["FocalLength"] ?? "") ?? 0, 5.96, accuracy: 0.01)
+        XCTAssertEqual(f.about, "Portrait 400, +0.3 EV"); XCTAssertEqual([f.width, f.height], [200, 100]); XCTAssertEqual(f.exif["DateTimeOriginal"], exif["DateTimeOriginal"]); XCTAssertEqual(f.exif["ISOSpeedRatings"], "100"); XCTAssertEqual(f.exif["FocalLengthIn35mmFilm"], "26"); XCTAssertEqual(f.exif["Flash"], "1"); XCTAssertEqual(Double(f.exif["FocalLength"] ?? "") ?? 0, 5.96, accuracy: 0.01)
         XCTAssertLessThan((0..<3).map { abs(part(f.pixels[5050], $0) - [0x33, 0x66, 0x99][$0]) }.max()!, 4)
         XCTAssertNil(open(picture: Data([1, 2, 3]))); XCTAssertNil(open(raw: [Data([1, 2, 3])]).map { _ in 1 })
     }

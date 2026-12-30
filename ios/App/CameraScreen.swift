@@ -40,9 +40,9 @@ struct CameraScreen: View {
     }
 
     private var shutter: some View {
-        Circle().fill(pressed || m.taking ? LINE : TEXT).overlay(Circle().strokeBorder(LINE, lineWidth: 5)).frame(width: 72, height: 72).contentShape(Circle())
+        Circle().fill(pressed || m.taking ? LINE : TEXT).overlay(Circle().strokeBorder(LINE, lineWidth: 5)).frame(width: 72, height: 72).contentShape(Circle()).opacity(m.allowed == false ? 0.3 : 1)
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in if !pressed { pressed = true; m.shoot() } }.onEnded { _ in pressed = false })        // when the finger lands, not when it lifts
-            .accessibilityElement().accessibilityLabel(m.count == nil ? "Take photo" : "Stop the timer").accessibilityAddTraits(.isButton).accessibilityAction { m.shoot() }.accessibilityIdentifier("shutter")
+            .accessibilityElement().accessibilityLabel(m.count == nil ? "Take photo" : "Stop the timer").accessibilityAddTraits(.isButton).accessibilityAction { m.shoot() }.accessibilityIdentifier("shutter").disabled(m.allowed == false)
     }
 
     private var finder: some View {
@@ -68,7 +68,8 @@ struct CameraScreen: View {
                                 Button("Flip") { m.flipped.toggle() }; Button("Hide") { m.pose = nil }
                             }.background(.black.opacity(0.6))
                         }
-                        Spacer(minLength: 0)
+                        if TARGET_SIMULATOR { Text("Test picture").font(.caption).foregroundStyle(HINT).padding(.horizontal, 8).padding(.vertical, 4).background(.black.opacity(0.6)).frame(maxWidth: .infinity, alignment: .trailing).allowsHitTesting(false) }
+                        Spacer(minLength: 0).allowsHitTesting(false)
                         HStack(spacing: 0) {
                             if m.pose == nil { Button("Poses") { m.pages = [.poses] } }
                             Spacer(minLength: 0)
@@ -76,7 +77,6 @@ struct CameraScreen: View {
                         }.background(.black.opacity(0.6))
                     }.buttonStyle(Word(side: 8)).foregroundStyle(TEXT).dynamicTypeSize(...DynamicTypeSize.xLarge)
                 }
-                if TARGET_SIMULATOR { Text("Test picture").font(.caption).foregroundStyle(HINT).padding(.horizontal, 8).padding(.vertical, 4).background(.black.opacity(0.6)).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, m.pose == nil ? 0 : 60).allowsHitTesting(false) }
             }
         }.background(.black).clipped()
     }

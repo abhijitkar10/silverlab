@@ -55,7 +55,8 @@ func jpeg(_ image: CGImage, exif: [String: String], about: String) -> Data? {
     for (name, place, key) in KEEP { guard let v = exif[name] else { continue }
         if place == kCGImagePropertyTIFFDictionary { tiff[key] = v; continue }
         let parts = v.split(separator: "/").compactMap { Double($0) }, number = parts.count == 2 && parts[1] != 0 ? parts[0] / parts[1] : parts.first
-        switch name { case "DateTimeOriginal": extra[key] = v; case "ISOSpeedRatings": extra[key] = number.map { [Int($0)] }; default: extra[key] = number }
+        switch name { case "DateTimeOriginal": extra[key] = v; case "ISOSpeedRatings": extra[key] = number.map { [Int($0)] }; case "FocalLengthIn35mmFilm", "Flash": extra[key] = number.map { Int($0) }       // ImageIO drops them otherwise
+        default: extra[key] = number }
     }
     let out = NSMutableData(); guard let d = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
     CGImageDestinationAddImage(d, image, [kCGImageDestinationLossyCompressionQuality: 0.95, kCGImagePropertyOrientation: 1, kCGImagePropertyTIFFDictionary: tiff, kCGImagePropertyExifDictionary: extra] as [CFString: Any] as CFDictionary)

@@ -46,6 +46,8 @@ enum TestScene {
         let linear = (0..<256).map { let v = Float($0) / 255; return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
         // sRGB light to what this sensor sees of it, in daylight.
         let xyz: [Float] = [0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505], m = RawFrame.times(a: DAY.map { Float($0) }, b: xyz), top = Float(WHITE - BLACK) * 0.62
+        // Dim scenes are lit by lamps, as rooms are.
+        let lamp: [Float] = light < 7 ? [1.3, 0.95, 0.45] : [1, 1, 1], grey = (0..<3).map { i in (0..<3).reduce(Float(0)) { $0 + m[i * 3 + $1] * lamp[$1] } }
         let iso = Float(min(max(50 * exp2(9 - light), 50), 6400)), cfa = [2, 1, 1, 0], k = SHADE.map { Float($0) }, far = hypot(Float(w), Float(h)) / 2, bent = cam.mm < 20
         var data = [UInt16](repeating: 0, count: w * h)
         data.withUnsafeMutableBufferPointer { d in let d = d.baseAddress!
@@ -56,7 +58,7 @@ enum TestScene {
                     // Where the scene's light for this point would land without the bend that the notes below describe.
                     var u: Float = 1; if bent { for _ in 0..<4 { u = 1 + 0.12 * q * u * u } }
                     let p = px + min(max(Int(Float(h) / 2 + dy * u * far), 0), h - 1) * row + min(max(Int(Float(w) / 2 + dx * u * far), 0), w - 1) * 4
-                    let v = (m[i] * linear[Int(p[2])] + m[i + 1] * linear[Int(p[1])] + m[i + 2] * linear[Int(p[0])]) / (1 + q * (k[0] + q * (k[1] + q * (k[2] + q * (k[3] + q * k[4])))))
+                    let v = (m[i] * lamp[0] * linear[Int(p[2])] + m[i + 1] * lamp[1] * linear[Int(p[1])] + m[i + 2] * lamp[2] * linear[Int(p[0])]) / (1 + q * (k[0] + q * (k[1] + q * (k[2] + q * (k[3] + q * k[4])))))
                     var bell: Float = -6; for _ in 0..<2 { r ^= r << 13; r ^= r >> 7; r ^= r << 17; for s in 0..<6 { bell += Float(r >> UInt64(s * 10) & 1023) / 1023 } }
                     d[y * w + x] = UInt16(min(max(Float(BLACK) + v * top + bell * (v * top * iso / 400 + 1).squareRoot() + 0.5, 0), Float(WHITE)))
                 }
@@ -70,7 +72,7 @@ enum TestScene {
 
         var tags: [(Int, Int, [Double])] = [(254, 4, [0]), (256, 4, [Double(w)]), (257, 4, [Double(h)]), (258, 3, [16]), (259, 3, [1]), (262, 3, [32803]), (274, 3, [6]), (277, 3, [1]), (278, 4, [Double(h)]), (279, 4, [Double(w * h * 2)]),
             (33421, 3, [2, 2]), (33422, 1, cfa.map(Double.init)), (33434, 5, [exp2(-Double(light)) * 1.78 * 1.78 * 100 / Double(iso)]), (33437, 5, [1.78]), (34855, 3, [Double(iso)]), (37386, 5, [Double(cam.mm) / 4.3]), (41989, 3, [Double(cam.mm)]),
-            (50706, 1, [1, 6, 0, 0]), (50714, 3, [Double(BLACK)]), (50717, 3, [Double(WHITE)]), (50721, 10, WARM), (50722, 10, DAY), (50728, 5, [0.47, 1, 0.54]), (50778, 3, [17]), (50779, 3, [21]), (51022, 7, list.map(Double.init))]
+            (50706, 1, [1, 6, 0, 0]), (50714, 3, [Double(BLACK)]), (50717, 3, [Double(WHITE)]), (50721, 10, WARM), (50722, 10, DAY), (50728, 5, grey.map { Double($0 / grey.max()!) }), (50778, 3, [17]), (50779, 3, [21]), (51022, 7, list.map(Double.init))]
         for (id, text) in [(271, "Silverlab"), (272, "Test picture"), (36867, "2026:01:01 12:00:00"), (50708, "Silverlab test")] { tags.append((id, 2, text.utf8.map(Double.init) + [0])) }
         tags.append((273, 4, [0])); tags.sort { $0.0 < $1.0 }
         var file = Data([0x49, 0x49, 42, 0, 8, 0, 0, 0]), extra = Data(); func little<T: FixedWidthInteger>(_ v: T, _ to: inout Data) { withUnsafeBytes(of: v.littleEndian) { to.append(contentsOf: $0) } }

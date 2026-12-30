@@ -20,8 +20,8 @@ final class AppUITests: XCTestCase {
         try app.performAccessibilityAudit(for: [.hitRegion, .sufficientElementDescription, .trait])
         tap("0.5 times zoom"); sleep(2); shot("camera-0.5x"); tap("3 times zoom"); sleep(1); shot("camera-3x"); tap("Front camera"); sleep(1); shot("camera-front"); XCTAssertFalse(app.buttons["Flash off"].exists); tap("1 times zoom")
         finder.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)).tap(); shot("focus")
-        app.sliders["Exposure"].adjust(toNormalizedSliderPosition: 0.75); let back = app.buttons["Set Exposure back to 0 EV"]; XCTAssertTrue(back.isEnabled); sleep(1); shot("brighter"); back.tap(); sleep(1); shot("back-to-0"); XCTAssertEqual(app.sliders["Exposure"].value as? String, "0 EV"); XCTAssertFalse(back.isEnabled)
-        tap("Timer off"); XCTAssertTrue(app.buttons["Timer 3 s"].exists); app.buttons["shutter"].tap(); XCTAssertTrue(app.staticTexts["3 seconds"].waitForExistence(timeout: 2)); shot("timer"); app.buttons["Stop the timer"].firstMatch.tap(); sleep(3); XCTAssertNotEqual(app.buttons["Last photo"].value as? String, "Developing")
+        app.sliders["Exposure"].adjust(toNormalizedSliderPosition: 0.75); let back = app.buttons["Set Exposure back to 0 EV"]; XCTAssertNotEqual(app.sliders["Exposure"].value as? String, "0 EV"); sleep(1); shot("brighter"); back.tap(); sleep(1); shot("back-to-0"); XCTAssertEqual(app.sliders["Exposure"].value as? String, "0 EV")
+        tap("Timer off"); tap("Timer 3 s"); XCTAssertTrue(app.buttons["Timer 10 s"].exists); app.buttons["shutter"].tap(); XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' seconds'")).firstMatch.waitForExistence(timeout: 4)); shot("timer"); app.buttons["Stop the timer"].firstMatch.tap(); sleep(3); XCTAssertNotEqual(app.buttons["Last photo"].value as? String, "Developing")
         for next in ["Flash auto", "Flash on", "Flash off"] { app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Flash'")).firstMatch.tap(); XCTAssertTrue(app.buttons[next].waitForExistence(timeout: 2), next) }
     }
 
@@ -32,8 +32,11 @@ final class AppUITests: XCTestCase {
         tap("Auto edit"); developed(); sleep(1); shot("auto-edit"); tap("Compare"); sleep(4); shot("compare-edits"); tap("Close"); tap("Close")
         let ask = app.alerts["Save a copy?"]; XCTAssertTrue(ask.waitForExistence(timeout: 5)); shot("unsaved"); ask.buttons["Save copy"].tap()
         XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 20)); shot("saved")
-        // A photo Silverlab made opens as it is, without a second film.
-        tap("Photos"); tap("Choose from Photos"); let first = app.scrollViews.images.firstMatch; XCTAssertTrue(first.waitForExistence(timeout: 20)); first.tap(); developed(); shot("opened")
+        // A photo Silverlab made opens as it is, without a second film. The RAW file next to it takes any film.
+        for (name, original) in [("Night 800T", true), (":", false)] {         // the RAW has no name, only a time
+            tap("Photos"); tap("Choose from Photos"); let made = app.images.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            XCTAssertTrue(made.waitForExistence(timeout: 30), name); made.tap(); developed(); shot(original ? "opened" : "opened-raw"); XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Original'")).firstMatch.exists, original); tap("Close")
+        }
     }
 
     func test3NightAndRawFile() {
@@ -47,6 +50,6 @@ final class AppUITests: XCTestCase {
         tap("Poses"); sleep(1); shot("poses"); app.scrollViews.element(boundBy: 1).buttons.element(boundBy: 1).tap(); sleep(1); shot("pose"); finder.swipeLeft(); sleep(1); shot("next-pose"); tap("Flip"); tap("Hide"); XCTAssertTrue(app.buttons["Poses"].waitForExistence(timeout: 2))
     }
 
-    func test5WithoutTheCamera() { start("-refuse", "YES"); XCTAssertTrue(app.buttons["Allow camera"].waitForExistence(timeout: 5)); shot("no-camera") }
+    func test5WithoutTheCamera() { start("-refuse", "YES"); XCTAssertTrue(app.buttons["Allow camera"].waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["shutter"].isEnabled); shot("no-camera") }
     func test6LargeText() { start("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"); sleep(1); XCTAssertTrue(app.buttons["shutter"].isHittable); shot("large-text"); tap("Settings"); sleep(1); shot("large-settings") }
 }

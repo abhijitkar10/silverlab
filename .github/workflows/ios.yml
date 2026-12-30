@@ -45,6 +45,7 @@ jobs:
               for a in t['attachments']: os.rename('shots/' + a['exportedFileName'], 'shots/' + re.sub(r'[^\w. -]', '', a['suggestedHumanReadableName'].split('_')[0]) + os.path.splitext(a['exportedFileName'])[1])
           " || true
           cp -R ~/Library/Developer/CoreSimulator/Devices/"$id"/data/Media/DCIM shots/Photos || true
+          ls -lR shots/Photos && rm -rf shots/{Screen,UI,Synthesized}* shots/Photos/*/*.DNG       # too big to keep
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with: { name: "screenshots-${{ matrix.type }}", path: ios/shots }

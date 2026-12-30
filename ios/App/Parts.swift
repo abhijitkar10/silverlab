@@ -71,7 +71,7 @@ struct Slide: View {
             Slider(value: shown, in: range) { on in if !on { done(value) } }.tint(TEXT).frame(minHeight: 44).accessibilityLabel(name).accessibilityValue(text(value))
                 .accessibilityAdjustableAction { d in value = min(max(value + (d == .increment ? step : -step) * 3, range.lowerBound), range.upperBound); done(value) }
             Button { if let home { value = home; done(home) } } label: { Text(text(value)).font(.footnote).monospacedDigit().foregroundStyle(value == home ? MUTED : TEXT).frame(minWidth: 60, minHeight: 44, alignment: .trailing).contentShape(Rectangle()) }
-                .buttonStyle(.plain).disabled(home == nil || value == home).accessibilityLabel("Set \(name) back to \(text(home ?? value))").accessibilityHidden(home == nil)
+                .buttonStyle(.plain).allowsHitTesting(home != nil).accessibilityLabel("Set \(name) back to \(text(home ?? value))").accessibilityHidden(home == nil)
         }.lineLimit(1).padding(.horizontal, 16).frame(minHeight: 48).dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
