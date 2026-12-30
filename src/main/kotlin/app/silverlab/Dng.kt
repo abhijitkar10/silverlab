@@ -69,8 +69,9 @@ object Dng {
             }
         }
 
-        val white = limit * scale; val grid = raw[50713]?.floats(2) ?: if (raw[50714]?.count == 4) floatArrayOf(2f, 2f) else floatArrayOf(1f, 1f); val gr = grid[0].toInt().coerceIn(1, 8); val gc = grid[1].toInt().coerceIn(1, 8); val dark = raw[50714]?.floats(gr * gc * n) ?: FloatArray(gr * gc * n)
+        var white = limit * scale; val grid = raw[50713]?.floats(2) ?: if (raw[50714]?.count == 4) floatArrayOf(2f, 2f) else floatArrayOf(1f, 1f); val gr = grid[0].toInt().coerceIn(1, 8); val gc = grid[1].toInt().coerceIn(1, 8); val dark = raw[50714]?.floats(gr * gc * n) ?: FloatArray(gr * gc * n)
         val black = if (full) FloatArray(3) { c -> (0 until gr * gc).map { dark[it * 3 + c] }.average().toFloat() * scale } else FloatArray(4) { dark[it / 2 % gr * gc + it % 2 % gc] * scale }
+        if (!full) white = clip(data, black[0], white)
         for (id in intArrayOf(51009, 51022)) raw[id]?.let { t -> shade(b.duplicate().position(t.at).limit(t.at + t.count) as ByteBuffer, id == 51009, data, outW, outH, n, black, white, floatArrayOf((left - seen[1]) / (seen[3] - seen[1]), (top - seen[0]) / (seen[2] - seen[0]), k / (seen[3] - seen[1]), k / (seen[2] - seen[0]))) }
 
         val extra = root[34665]?.let { folder(it.value().toInt()) } ?: emptyMap(); fun find(id: Int) = extra[id] ?: root[id] ?: raw[id]
@@ -92,6 +93,16 @@ object Dng {
     private const val CFA = 32803; private const val LINEAR = 34892
     /** Exif codes for warm lamps. */
     private val LAMPS = setOf(3, 17, 24)
+
+    /**
+     * Where the sensor really stops. Some iPhones say 4095 but never get past about 3570, which would turn a white sky pink. It shows as many
+     * pixels at one bright number with next to nothing above, so look before the corners are evened out and those numbers spread.
+     */
+    private fun clip(data: ShortArray, black: Float, white: Float): Float {
+        val count = IntArray(65536); for (i in data.indices step 7) count[data[i].toInt() and 0xffff]++
+        val end = min(white.toInt(), 65535); val top = ((black + (white - black) * .75f).toInt().coerceIn(0, end)..end).maxBy { count[it] }
+        return if (count[top] > data.size / 7 / 2000 && (top + 1..65535).sumOf { count[it] } < count[top] / 4) top.toFloat() else white
+    }
 
     /**
      * Evens out the darker corners every lens has, by the maps many phones keep in the file (DNG opcode 9, GainMap; only for the sensor's own

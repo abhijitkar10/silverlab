@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 
 class DngTest {
     /** A minimal DNG with the tags Android writes, in two strips. [ratios], [ints] and [bytes] add tags or replace them. */
-    private fun dng(order: ByteOrder = ByteOrder.LITTLE_ENDIAN, compression: Int = 1, ratios: Map<Int, DoubleArray> = emptyMap(), ints: Map<Int, IntArray> = emptyMap(), bytes: Map<Int, ByteArray> = emptyMap()): ByteBuffer {
+    private fun dng(order: ByteOrder = ByteOrder.LITTLE_ENDIAN, compression: Int = 1, ratios: Map<Int, DoubleArray> = emptyMap(), ints: Map<Int, IntArray> = emptyMap(), bytes: Map<Int, ByteArray> = emptyMap(), pixel: (Int) -> Int = { it % 960 }): ByteBuffer {
         val w = 80; val h = 64; val b = ByteBuffer.allocate(40000).order(order); var free = 1000
         b.put(if (order == ByteOrder.LITTLE_ENDIAN) "II".toByteArray() else "MM".toByteArray()).putShort(42).putInt(8)
         val tags = sortedMapOf<Int, (Int) -> Unit>()
@@ -22,7 +22,7 @@ class DngTest {
         ratio(50721, .9, -.3, -.1, -.4, 1.3, .1, -.05, .2, .6); ratio(50964, .6, .3, .06, .3, .7, 0.0, .02, .1, .7)
         ratios.forEach { (id, v) -> ratio(id, *v) }; ints.forEach { (id, v) -> int(id, *v) }; bytes.forEach { (id, v) -> tags[id] = { p -> b.putShort(p + 2, 7).putInt(p + 4, v.size).putInt(p + 8, free); v.forEach { b.put(free++, it) } } }
         b.putShort(8, tags.size.toShort()); tags.entries.forEachIndexed { i, (id, put) -> val p = 10 + i * 12; b.putShort(p, id.toShort()); put(p) }
-        for (i in 0 until w * h) b.putShort(20000 + i * 2, (i % 960).toShort())
+        for (i in 0 until w * h) b.putShort(20000 + i * 2, pixel(i).toShort())
         return b
     }
 
@@ -54,6 +54,12 @@ class DngTest {
     }
 
     @Test(expected = IllegalArgumentException::class) fun refusesValuesOnACurve() { Dng.read(dng(bytes = mapOf(51009 to ByteBuffer.allocate(20).putInt(1).putInt(8).array()))) }
+
+    /** A sensor that stops before the white level it claims: a third of the picture sits at one number, with a little noise above it or a lot. */
+    @Test fun findsWhereTheSensorStops() {
+        fun white(top: Int, over: Int = 0) = (Dng.read(dng(pixel = { if (it % 3 == 0) top else if (it < over) 1000 else it % 700 })) as RawFrame).white
+        assertEquals(900f, white(900)); assertEquals(900f, white(900, 40)); assertEquals(1023f, white(900, 2000)); assertEquals(1023f, white(1023)); assertEquals(1023f, white(500))
+    }
 
     /** Opcode 3: the corners get twice the light, and the middle keeps its own. */
     @Test fun evensOutCornersByCurve() {
